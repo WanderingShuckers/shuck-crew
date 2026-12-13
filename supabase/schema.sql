@@ -378,7 +378,7 @@ begin
     headers := jsonb_build_object('Content-Type','application/json','x-push-secret', secret),
     body := jsonb_build_object('user_id', new.user_id, 'title', new.title, 'body', new.body,
                                'tag', coalesce(new.gig_id::text, new.id::text),
-                               'url', case when new.kind in ('signup','swap_request') and exists (select 1 from profiles where id = new.user_id and role = 'admin') then 'admin.html' else './' end)
+                               'url', case when new.kind in ('signup','swap_request','checkin') and exists (select 1 from profiles where id = new.user_id and role = 'admin') then 'admin.html' else './' end)
   );
   return new;
 end $$;
