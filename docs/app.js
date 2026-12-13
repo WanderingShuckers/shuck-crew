@@ -1,5 +1,5 @@
 // Crew app: sign up / sign in, New gigs, Your gigs, Alerts, swaps, notifications.
-const S = { session: null, me: null, tab: "new", authMode: "signup", gigs: [], assigns: [], avail: new Set(), swaps: [], people: [], notes: [], swapFor: null, pushOn: false, busy: false };
+const S = { session: null, me: null, tab: "new", authMode: "signup", gigs: [], assigns: [], fill: {}, avail: new Set(), swaps: [], people: [], notes: [], swapFor: null, pushOn: false, busy: false };
 const root = $("#root");
 let channel;
 
@@ -46,16 +46,18 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && S.
 
 async function load() {
   const uid = S.me.id;
-  const [g, a, v, s, p, n] = await Promise.all([
+  const [g, a, f, v, s, p, n] = await Promise.all([
     sb.from("gigs").select("*").eq("status", "open").gte("gig_date", todayISO()).order("gig_date").order("setup_time"),
     sb.from("assignments").select("gig_id,user_id"),
+    sb.rpc("gig_fill"),
     sb.from("availability").select("gig_id").eq("user_id", uid),
     sb.from("swap_requests").select("*").eq("status", "pending"),
     sb.from("profiles").select("id,full_name,status,role").eq("status", "approved").order("full_name"),
     sb.from("notifications").select("*").eq("user_id", uid).order("created_at", { ascending: false }).limit(60),
   ]);
   S.gigs = g.data || [];
-  S.assigns = a.data || [];
+  S.assigns = a.data || []; // only rows for gigs you're on (database rule)
+  S.fill = Object.fromEntries((f.data || []).map((x) => [x.gig_id, x.filled]));
   S.avail = new Set((v.data || []).map((x) => x.gig_id));
   S.swaps = s.data || [];
   S.people = p.data || [];
@@ -64,6 +66,7 @@ async function load() {
 
 const nameOf = (id) => (S.people.find((p) => p.id === id) || {}).full_name || "Crew member";
 const crewOn = (gid) => S.assigns.filter((a) => a.gig_id === gid).map((a) => a.user_id);
+const filled = (gid) => S.fill[gid] || 0;
 
 // ───────── Screens ─────────
 function renderAuth(msg) {
@@ -122,7 +125,7 @@ function renderInactive() {
 function render() {
   const uid = S.me.id;
   const mine = S.gigs.filter((g) => crewOn(g.id).includes(uid));
-  const open = S.gigs.filter((g) => !crewOn(g.id).includes(uid) && crewOn(g.id).length < g.shuckers_needed);
+  const open = S.gigs.filter((g) => !crewOn(g.id).includes(uid) && filled(g.id) < g.shuckers_needed);
   const unread = S.notes.filter((n) => !n.read).length;
   const titles = { new: "New gigs", mine: "Your gigs", alerts: "Alerts" };
   let body = "";
@@ -165,12 +168,11 @@ function facts(g) {
 }
 
 function newCard(g) {
-  const crew = crewOn(g.id), left = g.shuckers_needed - crew.length, on = S.avail.has(g.id);
+  const left = g.shuckers_needed - filled(g.id), on = S.avail.has(g.id);
   return `<article class="card">
     <div class="row between" style="align-items:flex-start"><div><div class="kick">${day(g.gig_date)}</div><div class="title">${esc(g.client)}</div></div><span class="pill">${left} ${left === 1 ? "spot" : "spots"} left</span></div>
     <a class="muted" style="font-size:14px" href="${mapsUrl(g.venue)}" target="_blank" rel="noopener">${esc(g.venue)}</a>
     ${timesBlock(g)}${facts(g)}
-    <div class="muted" style="font-size:14px">Crew so far: <b style="color:var(--ink)">${crew.length ? esc(crew.map(nameOf).join(", ")) : "no one assigned yet"}</b></div>
     ${on ? `<button class="btn sea full" data-avail="${g.id}">You're on the list · tap to undo</button>` : `<button class="btn full" data-avail="${g.id}">I'm available</button>`}
   </article>`;
 }

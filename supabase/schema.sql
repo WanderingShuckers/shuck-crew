@@ -97,6 +97,21 @@ language sql stable security definer set search_path = public as $$
   select exists (select 1 from profiles where id = auth.uid() and status = 'approved');
 $$;
 
+-- True when the signed-in person is booked on this gig (used so crew only see their own crewmates).
+create or replace function public.is_on_gig(p_gig bigint) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from assignments where gig_id = p_gig and user_id = auth.uid());
+$$;
+
+-- Spots filled per upcoming gig, without names, so the app can show "2 spots left".
+create or replace function public.gig_fill() returns table (gig_id bigint, filled int)
+language sql stable security definer set search_path = public as $$
+  select a.gig_id, count(*)::int from assignments a
+  join gigs g on g.id = a.gig_id
+  where is_crew() and g.gig_date >= (now() at time zone 'America/New_York')::date
+  group by a.gig_id;
+$$;
+
 create or replace function public.fmt_gig(g public.gigs) returns text
 language sql immutable as $$
   select to_char(g.gig_date, 'Dy, Mon FMDD') || ' · setup ' || to_char(g.setup_time, 'FMHH12:MI AM');
@@ -130,7 +145,7 @@ create trigger on_auth_user_created after insert on auth.users
 create or replace function public.guard_profile() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  if not is_admin() and (new.role <> old.role or new.status <> old.status or new.id <> old.id) then
+  if auth.uid() is not null and not is_admin() and (new.role <> old.role or new.status <> old.status or new.id <> old.id) then
     raise exception 'Only an admin can change role or status';
   end if;
   return new;
@@ -373,8 +388,8 @@ create policy "avail read" on public.availability for select using (user_id = au
 create policy "avail add" on public.availability for insert with check (user_id = auth.uid() and is_crew());
 create policy "avail remove" on public.availability for delete using (user_id = auth.uid() or is_admin());
 
--- assignments: approved crew read (to see who they're working with); admin writes.
-create policy "assign read" on public.assignments for select using (is_crew());
+-- assignments: you only see the crew on gigs you're booked on; admin sees all.
+create policy "assign read" on public.assignments for select using (is_admin() or is_on_gig(gig_id));
 create policy "assign admin" on public.assignments for all using (is_admin()) with check (is_admin());
 
 -- swaps: involved people and admin read; creation goes through request_swap().
@@ -393,7 +408,7 @@ grant select, insert, update, delete on public.profiles, public.gigs, public.ava
   public.swap_requests, public.notifications, public.push_subscriptions to authenticated;
 revoke all on public.app_settings, public.reminders_sent from anon, authenticated;
 grant execute on function public.request_swap(bigint, uuid), public.cancel_swap(bigint), public.decide_swap(bigint, boolean),
-  public.is_admin(), public.is_crew() to authenticated;
+  public.is_admin(), public.is_crew(), public.is_on_gig(bigint), public.gig_fill() to authenticated;
 
 -- Live updates in the app and dashboard.
 do $$ begin
