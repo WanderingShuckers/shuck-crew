@@ -88,6 +88,17 @@ create table if not exists public.reminders_sent (
   primary key (gig_id, user_id, kind)
 );
 
+-- After-gig recap from each shucker: rating, oysters shucked, a note for Rutvik.
+create table if not exists public.gig_reports (
+  gig_id bigint references public.gigs on delete cascade,
+  user_id uuid references public.profiles on delete cascade default auth.uid(),
+  rating int not null check (rating between 1 and 5),
+  oysters int check (oysters is null or oysters between 0 and 100000),
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  primary key (gig_id, user_id)
+);
+
 -- Private settings (push function URL + shared secret). No one but the database can read it.
 create table if not exists public.app_settings (key text primary key, value text not null);
 alter table public.app_settings enable row level security;
@@ -355,6 +366,22 @@ begin
               || r.client || ' (you''re confirmed)',
             fmt_gig(r.g) || ' · ' || r.venue);
   end loop;
+
+  -- One hour after service ends: ask each booked shucker how it went.
+  for r in
+    select a.gig_id, a.user_id, g.client
+    from assignments a
+    join gigs g on g.id = a.gig_id and g.status = 'open'
+    where ((g.gig_date + g.service_end) at time zone 'America/New_York') + interval '1 hour' <= now()
+      and ((g.gig_date + g.service_end) at time zone 'America/New_York') + interval '2 days' > now()
+      and not exists (select 1 from reminders_sent s where s.gig_id = a.gig_id and s.user_id = a.user_id and s.kind = 'recap')
+      and not exists (select 1 from gig_reports x where x.gig_id = a.gig_id and x.user_id = a.user_id)
+  loop
+    insert into reminders_sent values (r.gig_id, r.user_id, 'recap') on conflict do nothing;
+    insert into notifications (user_id, gig_id, kind, title, body)
+    values (r.user_id, r.gig_id, 'recap', 'How did ' || r.client || ' go?',
+            'Tap to rate the gig and log your oysters. Takes 10 seconds.');
+  end loop;
 end $$;
 
 do $$ begin
@@ -378,7 +405,7 @@ begin
     headers := jsonb_build_object('Content-Type','application/json','x-push-secret', secret),
     body := jsonb_build_object('user_id', new.user_id, 'title', new.title, 'body', new.body,
                                'tag', coalesce(new.gig_id::text, new.id::text),
-                               'url', case when new.kind in ('signup','swap_request','checkin') and exists (select 1 from profiles where id = new.user_id and role = 'admin') then 'admin.html' else './' end)
+                               'url', case when new.kind in ('signup','swap_request','checkin','report') and exists (select 1 from profiles where id = new.user_id and role = 'admin') then 'admin.html' else './' end)
   );
   return new;
 end $$;
@@ -407,10 +434,28 @@ begin
   return t;
 end $$;
 
+-- Tell Rutvik when a recap comes in.
+create or replace function public.after_report() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare g gigs;
+begin
+  select * into g from gigs where id = new.gig_id;
+  insert into notifications (user_id, gig_id, kind, title, body)
+  select p.id, g.id, 'report',
+         (select coalesce(nullif(full_name, ''), email) from profiles where id = new.user_id) || ' rated ' || g.client || ' ' || repeat('★', new.rating),
+         concat_ws(' · ', case when new.oysters is not null then new.oysters || ' oysters' end, nullif(new.note, ''))
+  from profiles p where p.role = 'admin' and p.status = 'approved' and tg_op = 'INSERT';
+  return new;
+end $$;
+drop trigger if exists after_report on public.gig_reports;
+create trigger after_report after insert on public.gig_reports
+  for each row execute function public.after_report();
+
 -- Internal functions are not callable from the app.
 revoke execute on function public.send_reminders() from public, anon, authenticated;
 revoke execute on function public.handle_new_user() from public, anon, authenticated;
 revoke execute on function public.push_notification() from public, anon, authenticated;
+revoke execute on function public.after_report() from public, anon, authenticated;
 
 -- ───────────── Row level security ─────────────
 alter table public.profiles enable row level security;
@@ -421,6 +466,7 @@ alter table public.swap_requests enable row level security;
 alter table public.notifications enable row level security;
 alter table public.push_subscriptions enable row level security;
 alter table public.reminders_sent enable row level security;
+alter table public.gig_reports enable row level security;
 alter table public.weekly_digest_sent enable row level security;
 
 do $$ declare t text; p record; begin
@@ -445,6 +491,11 @@ create policy "avail remove" on public.availability for delete using (user_id = 
 
 -- assignments: you only see the crew on gigs you're booked on; admin sees all.
 create policy "assign read" on public.assignments for select using (is_admin() or is_on_gig(gig_id));
+
+-- gig reports: you file and edit your own for gigs you worked; admin sees all.
+create policy "report read" on public.gig_reports for select using (user_id = auth.uid() or is_admin());
+create policy "report add" on public.gig_reports for insert with check (user_id = auth.uid() and is_on_gig(gig_id) and is_crew());
+create policy "report edit" on public.gig_reports for update using (user_id = auth.uid()) with check (user_id = auth.uid() and is_on_gig(gig_id));
 create policy "assign admin" on public.assignments for all using (is_admin()) with check (is_admin());
 
 -- swaps: involved people and admin read; creation goes through request_swap().
@@ -461,6 +512,7 @@ create policy "push own" on public.push_subscriptions for all using (user_id = a
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on public.profiles, public.gigs, public.availability, public.assignments,
   public.swap_requests, public.notifications, public.push_subscriptions to authenticated;
+grant select, insert, update on public.gig_reports to authenticated;
 revoke all on public.app_settings, public.reminders_sent, public.weekly_digest_sent from anon, authenticated;
 grant execute on function public.check_in(bigint), public.request_swap(bigint, uuid), public.cancel_swap(bigint), public.decide_swap(bigint, boolean),
   public.is_admin(), public.is_crew(), public.is_on_gig(bigint), public.gig_fill() to authenticated;

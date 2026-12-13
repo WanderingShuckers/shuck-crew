@@ -25,7 +25,7 @@ async function boot() {
   A.pushOn = await pushIsOn();
   await load(); render();
   channel = sb.channel("admin");
-  ["gigs", "availability", "assignments", "swap_requests", "profiles"].forEach((t) => channel.on("postgres_changes", { event: "*", schema: "public", table: t }, reload));
+  ["gigs", "availability", "assignments", "swap_requests", "profiles", "gig_reports"].forEach((t) => channel.on("postgres_changes", { event: "*", schema: "public", table: t }, reload));
   channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${me.id}` }, (p) => toast(p.new.title, p.new.body));
   channel.subscribe();
 }
@@ -33,13 +33,15 @@ let rt; function reload() { clearTimeout(rt); rt = setTimeout(async () => { awai
 document.addEventListener("visibilitychange", () => { if (!document.hidden && A.me) reload(); });
 
 async function load() {
-  const [g, v, a, s, p] = await Promise.all([
+  const [g, v, a, s, p, r] = await Promise.all([
     sb.from("gigs").select("*").order("gig_date").order("setup_time"),
     sb.from("availability").select("gig_id,user_id,created_at").order("created_at"),
     sb.from("assignments").select("gig_id,user_id,checked_in_at"),
     sb.from("swap_requests").select("*").eq("status", "pending").order("created_at"),
     sb.from("profiles").select("*").order("full_name"),
+    sb.from("gig_reports").select("*").order("created_at"),
   ]);
+  A.reports = r.data || [];
   A.gigs = g.data || []; A.avail = v.data || []; A.assigns = a.data || []; A.swaps = s.data || []; A.people = p.data || [];
 }
 const person = (id) => A.people.find((p) => p.id === id) || { full_name: "Unknown" };
@@ -114,6 +116,16 @@ function swapRow(s) {
   return `<div class="person"><div><b>${esc(nm(s.from_user))}</b> → <b>${esc(nm(s.to_user))}</b><div class="muted" style="font-size:13px">${esc(g.client)} · ${g.gig_date ? day(g.gig_date) : ""}</div></div><div class="row"><button class="btn sm" data-swapok="${s.id}">Approve</button><button class="btn ghost sm" data-swapno="${s.id}">Decline</button></div></div>`;
 }
 
+function reportsBlock(g) {
+  const rs = (A.reports || []).filter((r) => r.gig_id === g.id);
+  if (!rs.length) return "";
+  const avg = rs.reduce((n, r) => n + r.rating, 0) / rs.length;
+  const total = rs.reduce((n, r) => n + (r.oysters || 0), 0);
+  return `<div class="pane"><div class="lbl">Crew recaps · ${avg.toFixed(1)} ★ average${total ? ` · ${total.toLocaleString()} oysters` : ""}</div>
+    ${rs.map((r) => `<div style="font-size:14px"><b>${esc(nm(r.user_id))}</b> <span style="color:#b8912f">${"★".repeat(r.rating)}${"☆".repeat(5 - r.rating)}</span>${r.oysters != null ? ` · ${r.oysters.toLocaleString()} oysters` : ""}${r.note ? `<div class="muted">${esc(r.note)}</div>` : ""}</div>`).join("")}
+  </div>`;
+}
+
 function gigCard(g) {
   const crew = crewOn(g.id), full = crew.length >= g.shuckers_needed;
   const av = A.avail.filter((a) => a.gig_id === g.id && !crew.includes(a.user_id)).map((a) => a.user_id);
@@ -134,6 +146,7 @@ function gigCard(g) {
         <div class="row">${crew.length ? crew.map((id) => { const ci = checkedIn(g.id, id); return ci ? `<span class="chip cr in" title="Checked in">✓ ${esc(nm(id))} · ${ci}</span>` : `<button class="chip cr" data-unassign="${g.id}:${id}" aria-label="Remove ${esc(nm(id))}">${esc(nm(id))} ×</button>`; }).join("") : `<span style="font-size:14px;color:var(--soft)">Nobody assigned</span>`}</div>
       </div>
     </div>
+    ${reportsBlock(g)}
     <div class="row">${g.status === "open" ? `<button class="btn ghost sm" data-edit="${g.id}">Edit</button><button class="btn ghost sm" data-cancelgig="${g.id}">Cancel gig</button>` : `<button class="btn ghost sm" data-reopen="${g.id}">Reopen</button>`}</div>
   </article>`;
 }

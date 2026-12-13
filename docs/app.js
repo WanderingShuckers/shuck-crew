@@ -1,5 +1,5 @@
 // Crew app: sign up / sign in, New gigs, Your gigs, Alerts, swaps, notifications.
-const S = { session: null, me: null, tab: "new", authMode: "signup", gigs: [], assigns: [], fill: {}, avail: new Set(), swaps: [], people: [], notes: [], swapFor: null, pushOn: false, busy: false };
+const S = { session: null, me: null, tab: "new", authMode: "signup", gigs: [], recent: [], reported: new Set(), rate: {}, assigns: [], fill: {}, avail: new Set(), swaps: [], people: [], notes: [], swapFor: null, pushOn: false, busy: false };
 const root = $("#root");
 let channel;
 
@@ -46,7 +46,8 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && S.
 
 async function load() {
   const uid = S.me.id;
-  const [g, a, f, v, s, p, n] = await Promise.all([
+  const weekAgo = (() => { const d = new Date(); d.setDate(d.getDate() - 7); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })();
+  const [g, a, f, v, s, p, n, rg, rp] = await Promise.all([
     sb.from("gigs").select("*").eq("status", "open").gte("gig_date", todayISO()).order("gig_date").order("setup_time"),
     sb.from("assignments").select("gig_id,user_id,checked_in_at"),
     sb.rpc("gig_fill"),
@@ -54,7 +55,11 @@ async function load() {
     sb.from("swap_requests").select("*").eq("status", "pending"),
     sb.from("profiles").select("id,full_name,status,role").eq("status", "approved").order("full_name"),
     sb.from("notifications").select("*").eq("user_id", uid).order("created_at", { ascending: false }).limit(60),
+    sb.from("gigs").select("*").eq("status", "open").gte("gig_date", weekAgo).lte("gig_date", todayISO()).order("gig_date"),
+    sb.from("gig_reports").select("gig_id").eq("user_id", uid),
   ]);
+  S.recent = rg.data || [];
+  S.reported = new Set((rp.data || []).map((x) => x.gig_id));
   S.gigs = g.data || [];
   S.assigns = a.data || []; // only rows for gigs you're on (database rule)
   S.fill = Object.fromEntries((f.data || []).map((x) => [x.gig_id, x.filled]));
@@ -130,17 +135,25 @@ function render() {
   const titles = { new: "New gigs", mine: "Your gigs", alerts: "Alerts" };
   let body = "";
   if (S.tab === "new") body = open.length ? open.map(newCard).join("") : `<div class="empty">No open gigs right now. You'll get a notification when one is posted.</div>`;
-  if (S.tab === "mine") body = mine.length ? mine.map(mineCard).join("") : `<div class="empty">Nothing booked yet. Gigs you're assigned to show up here.</div>`;
+  const recaps = S.recent.filter((g) => crewOn(g.id).includes(uid) && !S.reported.has(g.id) && ended(g));
+  if (S.tab === "mine") body = recaps.map(recapCard).join("") + (mine.length ? mine.filter((g) => !ended(g)).map(mineCard).join("") : recaps.length ? "" : `<div class="empty">Nothing booked yet. Gigs you're assigned to show up here.</div>`);
   if (S.tab === "alerts") body = S.notes.length ? S.notes.map(noteCard).join("") : `<div class="empty">No alerts yet.</div>`;
   root.innerHTML = `
     <header class="top"><div><div class="muted" style="font-size:13px">Hey ${esc(S.me.full_name.split(" ")[0])}</div><h1>${titles[S.tab]}</h1></div>
-      <div class="row"><span class="pill" style="background:var(--ink);color:var(--y);border:0">${mine.length} booked</span>
+      <div class="row"><span class="pill" style="background:var(--ink);color:var(--y);border:0">${mine.filter((g) => !ended(g)).length} booked</span>
       <button class="iconbtn" id="menu" aria-label="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></button></div></header>
     ${pushBanner()}
     <main class="list">${body}</main>
     <nav class="tabs">${["new", "mine", "alerts"].map((k) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ""}>${titles[k]}${k === "alerts" && unread ? `<span class="dot">${unread}</span>` : ""}</button>`).join("")}</nav>`;
   root.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; try { localStorage.setItem(LS_TAB, S.tab); } catch {} S.swapFor = null; render(); scrollTo(0, 0); if (S.tab === "alerts") markRead(); }));
   root.querySelectorAll("[data-avail]").forEach((b) => (b.onclick = () => toggleAvail(+b.dataset.avail)));
+  root.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => {
+    const [gid, n] = b.dataset.star.split(":").map(Number); S.rate[gid] = n;
+    const card = b.closest("[data-recap]");
+    card.querySelectorAll("[data-star]").forEach((x, i) => { x.classList.toggle("on", i < n); x.setAttribute("aria-checked", String(i + 1 === n)); });
+    card.querySelector("[data-sendrecap]").disabled = false;
+  }));
+  root.querySelectorAll("[data-sendrecap]").forEach((b) => (b.onclick = () => sendRecap(+b.dataset.sendrecap, b)));
   root.querySelectorAll("[data-checkin]").forEach((b) => (b.onclick = () => checkIn(+b.dataset.checkin, b)));
   root.querySelectorAll("[data-swap]").forEach((b) => (b.onclick = () => { S.swapFor = +b.dataset.swap; render(); }));
   root.querySelectorAll("[data-swapcancel]").forEach((b) => (b.onclick = () => cancelSwap(+b.dataset.swapcancel)));
@@ -175,6 +188,20 @@ function newCard(g) {
     <a class="muted" style="font-size:14px" href="${mapsUrl(g.venue)}" target="_blank" rel="noopener">${esc(g.venue)}</a>
     ${timesBlock(g)}${facts(g)}
     ${on ? `<button class="btn sea full" data-avail="${g.id}">You're on the list · tap to undo</button>` : `<button class="btn full" data-avail="${g.id}">I'm available</button>`}
+  </article>`;
+}
+
+// A gig counts as done one hour after service ends (phone's clock; crew are in New York).
+const ended = (g) => new Date(`${g.gig_date}T${g.service_end}`).getTime() + 3600e3 <= Date.now();
+
+function recapCard(g) {
+  const r = S.rate[g.id] || 0;
+  return `<article class="card recap" data-recap="${g.id}">
+    <div><div class="kick">${day(g.gig_date)} · after the gig</div><div class="title">How did ${esc(g.client)} go?</div></div>
+    <div class="stars" role="radiogroup" aria-label="Rate the gig">${[1, 2, 3, 4, 5].map((n) => `<button type="button" role="radio" aria-checked="${n === r}" aria-label="${n} star${n > 1 ? "s" : ""}" data-star="${g.id}:${n}" class="${n <= r ? "on" : ""}">★</button>`).join("")}</div>
+    <label>About how many oysters did you shuck?<input type="number" inputmode="numeric" min="0" max="100000" name="oysters" placeholder="e.g. 300"></label>
+    <label>Anything Rutvik should know? <span class="muted" style="font-weight:400">(optional)</span><textarea name="note" placeholder="Ran short on ice, great client, venue tips…"></textarea></label>
+    <button class="btn full" data-sendrecap="${g.id}" ${r ? "" : "disabled"}>Send recap</button>
   </article>`;
 }
 
@@ -222,6 +249,16 @@ async function toggleAvail(gid) {
   S.busy = false;
   if (error) { on ? S.avail.add(gid) : S.avail.delete(gid); render(); return toast("Didn't save", error.message); }
   toast(on ? "Taken off the list" : "Rutvik can see you're free", on ? "" : "You'll get a notification if you're booked.");
+}
+
+async function sendRecap(gid, btn) {
+  const card = btn.closest("[data-recap]");
+  const oy = card.querySelector("[name=oysters]").value.trim();
+  const row = { gig_id: gid, user_id: S.me.id, rating: S.rate[gid], oysters: oy === "" ? null : Math.max(0, Math.round(+oy) || 0), note: card.querySelector("[name=note]").value.trim() };
+  btn.disabled = true;
+  const { error } = await sb.from("gig_reports").insert(row);
+  if (error) { btn.disabled = false; return toast("Didn't send", error.message); }
+  S.reported.add(gid); render(); toast("Thanks!", "Rutvik got your recap.");
 }
 
 async function checkIn(gid, btn) {

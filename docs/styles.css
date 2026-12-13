@@ -55,3 +55,9 @@ label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600}
 /* Day-of check-in */
 .checked { background: rgba(233,201,124,.16); color: var(--y); border-radius: 12px; padding: 10px 12px; font-weight: 700; font-size: 14px; }
 .chip.cr.in { background: var(--y); color: var(--ink); cursor: default; }
+
+/* After-gig recap */
+.card.recap { border-color: var(--y); background: var(--ok); }
+.stars { display: flex; gap: 6px; }
+.stars button { background: none; border: 0; padding: 0 2px; font-size: 34px; line-height: 1; color: var(--line); min-height: 44px; min-width: 40px; }
+.stars button.on { color: #d9ab3f; }
