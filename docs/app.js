@@ -53,7 +53,7 @@ async function load() {
     sb.rpc("gig_fill"),
     sb.from("availability").select("gig_id").eq("user_id", uid),
     sb.from("swap_requests").select("*").eq("status", "pending"),
-    sb.from("profiles").select("id,full_name,status,role").eq("status", "approved").order("full_name"),
+    sb.from("profiles").select("id,full_name,status,role,avatar_url").eq("status", "approved").order("full_name"),
     sb.from("notifications").select("*").eq("user_id", uid).order("created_at", { ascending: false }).limit(60),
     sb.from("gigs").select("*").eq("status", "open").gte("gig_date", weekAgo).lte("gig_date", todayISO()).order("gig_date"),
     sb.from("gig_reports").select("gig_id").eq("user_id", uid),
@@ -141,7 +141,7 @@ function render() {
   root.innerHTML = `
     <header class="top"><div><div class="muted" style="font-size:13px">Hey ${esc(S.me.full_name.split(" ")[0])}</div><h1>${titles[S.tab]}</h1></div>
       <div class="row"><span class="pill" style="background:var(--ink);color:var(--y);border:0">${mine.filter((g) => !ended(g)).length} booked</span>
-      <button class="iconbtn" id="menu" aria-label="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></button></div></header>
+      <button class="iconbtn avbtn" id="menu" aria-label="Your profile">${S.me.avatar_url ? avatar(S.me, 40) : `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>`}</button></div></header>
     ${pushBanner()}
     <main class="list">${body}</main>
     <nav class="tabs">${["new", "mine", "alerts"].map((k) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ""}>${titles[k]}${k === "alerts" && unread ? `<span class="dot">${unread}</span>` : ""}</button>`).join("")}</nav>`;
@@ -177,7 +177,7 @@ function timesBlock(g) {
   return `<div class="times"><div><small>Setup</small><b>${t12(g.setup_time)}</b></div><div><small>Service</small><b>${t12(g.service_start)}</b></div><div><small>Ends</small><b>${t12(g.service_end)}</b></div></div>`;
 }
 function facts(g) {
-  const bits = [g.oysters ? `${g.oysters} oysters` : "", `${g.shuckers_needed} ${g.shuckers_needed === 1 ? "shucker" : "shuckers"}`, g.pay ? `Pay: ${g.pay}` : ""].filter(Boolean);
+  const bits = [g.oysters ? `${g.oysters} oysters` : "", `${g.shuckers_needed} ${g.shuckers_needed === 1 ? "shucker" : "shuckers"}`].filter(Boolean);
   return `<div style="font-size:14px">${esc(bits.join(" · "))}</div>${g.details ? `<div style="font-size:14px;white-space:pre-line">${esc(g.details)}</div>` : ""}`;
 }
 
@@ -213,7 +213,7 @@ function checkInUI(g) {
 }
 
 function mineCard(g) {
-  const uid = S.me.id, mates = crewOn(g.id).filter((id) => id !== uid).map(nameOf);
+  const uid = S.me.id, mateIds = crewOn(g.id).filter((id) => id !== uid), mates = mateIds.map(nameOf);
   const sw = S.swaps.find((s) => s.gig_id === g.id && s.from_user === uid);
   const options = S.people.filter((p) => p.role === "crew" && !crewOn(g.id).includes(p.id));
   let swapUI = "";
@@ -227,7 +227,7 @@ function mineCard(g) {
     <a href="${mapsUrl(g.venue)}" target="_blank" rel="noopener" style="font-size:14px">${esc(g.venue)}</a>
     ${timesBlock(g)}${facts(g)}
     ${g.onsite_contact ? `<div style="font-size:14px">On-site contact: ${esc(g.onsite_contact)}</div>` : ""}
-    <div style="font-size:14px">Working with: <b style="color:var(--y)">${mates.length ? esc(mates.join(", ")) : "just you"}</b></div>
+    <div style="font-size:14px">Working with: ${mateIds.length ? `<span class="mates">${mateIds.map((id) => `<span class="mate">${avatar(S.people.find((p) => p.id === id) || { full_name: nameOf(id) }, 26)}<b>${esc(nameOf(id))}</b></span>`).join("")}</span>` : `<b style="color:var(--y)">just you</b>`}</div>
     ${checkInUI(g)}
     <div class="row"><a class="btn sm y" style="text-decoration:none" href="${mapsUrl(g.venue)}" target="_blank" rel="noopener">Directions</a><button class="btn sm ghost-l" data-ics="${g.id}">Add to calendar</button></div>
     ${swapUI}
@@ -303,11 +303,57 @@ function downloadIcs(g) {
   a.download = `shuck-${g.gig_date}.ics`; a.click();
 }
 
-function openSettings() {
+const initials = (n) => (n || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+const avatar = (p, size = 44) => p && p.avatar_url
+  ? `<img class="av" src="${esc(p.avatar_url)}" alt="" width="${size}" height="${size}" style="width:${size}px;height:${size}px">`
+  : `<span class="av" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.38)}px">${esc(initials(p && p.full_name))}</span>`;
+const usd = (n) => "$" + (+n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+// Shrink a photo to a 512px square JPEG before upload.
+async function squareJpeg(file) {
+  const img = await createImageBitmap(file);
+  const s = Math.min(img.width, img.height), c = document.createElement("canvas");
+  c.width = c.height = 512;
+  c.getContext("2d").drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 512, 512);
+  return new Promise((res) => c.toBlob(res, "image/jpeg", 0.85));
+}
+async function uploadAvatar(file) {
+  const blob = await squareJpeg(file);
+  const path = `${S.me.id}/avatar.jpg`;
+  const up = await sb.storage.from("avatars").upload(path, blob, { upsert: true, contentType: "image/jpeg", cacheControl: "60" });
+  if (up.error) throw up.error;
+  const url = sb.storage.from("avatars").getPublicUrl(path).data.publicUrl + "?v=" + Date.now();
+  const { error } = await sb.from("profiles").update({ avatar_url: url }).eq("id", S.me.id);
+  if (error) throw error;
+  S.me.avatar_url = url;
+}
+
+async function openSettings() {
   const el = document.createElement("div");
   el.className = "sheet";
-  el.innerHTML = `<form class="in" role="dialog" aria-label="Your profile">
-    <h2 style="font-size:26px">Your profile</h2>
+  el.innerHTML = `<div class="in tall"><div class="muted" style="text-align:center">Loading your profile…</div></div>`;
+  document.body.append(el);
+  const [h, c] = await Promise.all([sb.rpc("my_history"), sb.from("crew_credits").select("*").eq("user_id", S.me.id).order("created_at", { ascending: false })]);
+  const hist = h.data || [], credits = c.data || [];
+  const year = todayISO().slice(0, 4);
+  const earnedYear = hist.filter((g) => g.gig_date.slice(0, 4) === year).reduce((n, g) => n + (+g.amount || 0), 0) + credits.filter((x) => x.created_at.slice(0, 4) === year).reduce((n, x) => n + +x.amount, 0);
+  const owed = hist.filter((g) => !g.paid_at).reduce((n, g) => n + (+g.amount || 0), 0) + credits.filter((x) => !x.paid_at).reduce((n, x) => n + +x.amount, 0);
+  const oysters = hist.reduce((n, g) => n + (g.oysters || 0), 0);
+  const since = S.me.created_at ? new Date(S.me.created_at).toLocaleDateString([], { month: "long", year: "numeric" }) : "";
+  el.innerHTML = `<form class="in tall" role="dialog" aria-label="Your profile">
+    <div class="phead">
+      <label class="avpick" title="Change photo">${avatar(S.me, 76)}<span class="cam">Edit</span><input type="file" accept="image/*" id="pPhoto" hidden></label>
+      <div><h2 style="font-size:28px">${esc(S.me.full_name || "Your profile")}</h2><div class="muted" style="font-size:13px">${since ? `Shucking with us since ${esc(since)}` : ""}</div></div>
+    </div>
+    <div class="stats">
+      <div><b>${hist.length}</b><span>Gigs worked</span></div>
+      <div><b>${oysters ? oysters.toLocaleString() : "—"}</b><span>Oysters shucked</span></div>
+      <div><b>${usd(earnedYear)}</b><span>Earned in ${year}</span></div>
+      <div><b>${usd(owed)}</b><span>Not yet paid</span></div>
+    </div>
+    ${credits.length ? `<section class="hist"><h3>Referral commissions</h3>${credits.map((x) => `<div class="hrow"><div><b>${esc(x.note || "Referral")}</b><small>${new Date(x.created_at).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}</small></div><div class="amt">${usd(x.amount)}<small class="${x.paid_at ? "ok" : ""}">${x.paid_at ? "Paid" : "Owed"}</small></div></div>`).join("")}</section>` : ""}
+    <section class="hist"><h3>Your gigs</h3>${hist.length ? hist.map((g) => `<div class="hrow"><div><b>${esc(g.client)}</b><small>${esc(day(g.gig_date))}${g.oysters ? ` · ${g.oysters.toLocaleString()} oysters` : ""}${g.rating ? ` · ${"★".repeat(g.rating)}` : ""}</small></div><div class="amt">${g.amount != null ? usd(g.amount) : "—"}<small class="${g.paid_at ? "ok" : ""}">${g.amount == null ? "Pay pending" : g.paid_at ? "Paid" : "Owed"}</small></div></div>`).join("") : `<div class="muted" style="font-size:14px">Your finished gigs will show up here.</div>`}</section>
+    <h3 style="margin-top:6px">Your details</h3>
     <label>Full name<input name="full_name" value="${esc(S.me.full_name)}" required></label>
     <label>Mobile<input name="phone" type="tel" value="${esc(S.me.phone)}"></label>
     <div class="muted" style="font-size:14px">Signed in as ${esc(S.me.email)}</div>
@@ -323,12 +369,18 @@ function openSettings() {
     ${S.me.role === "admin" ? `<a class="btn ghost" style="text-align:center;text-decoration:none" href="admin.html">Open the backend</a>` : ""}
     <div class="row between"><button type="button" class="btn ghost" id="sOut">Sign out</button><button type="button" class="btn ghost" id="sClose">Close</button></div>
   </form>`;
-  document.body.append(el);
   const close = () => el.remove();
   el.onclick = (e) => { if (e.target === el) close(); };
   $("#sClose", el).onclick = close;
   $("#sOut", el).onclick = () => { close(); sb.auth.signOut(); };
   const sp = $("#sPush", el); if (sp) sp.onclick = async () => { close(); await turnOnPush(); };
+  $("#pPhoto", el).onchange = async (e) => {
+    const file = e.target.files && e.target.files[0]; if (!file) return;
+    const pick = $(".avpick", el); pick.classList.add("busy");
+    try { await uploadAvatar(file); pick.querySelector(".av").outerHTML = avatar(S.me, 76); toast("Photo updated", ""); render(); }
+    catch (err) { toast("Photo didn't upload", err.message || String(err)); }
+    pick.classList.remove("busy");
+  };
   el.querySelector("form").onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));

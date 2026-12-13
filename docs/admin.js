@@ -1,5 +1,5 @@
 // Admin dashboard: post/edit gigs, assign crew, approve swaps and sign-ups.
-const A = { session: null, me: null, gigs: [], avail: [], assigns: [], swaps: [], people: [], view: "upcoming", editing: null, pushOn: false };
+const A = { session: null, me: null, rates: {}, pay: [], credits: [], reports: [], gigs: [], avail: [], assigns: [], swaps: [], people: [], view: "upcoming", editing: null, pushOn: false };
 const root = $("#root");
 let channel;
 const blank = { client: "", venue: "", gig_date: "", setup_time: "", service_start: "", service_end: "", oysters: "", shuckers_needed: 1, pay: "", onsite_contact: "", details: "" };
@@ -33,14 +33,20 @@ let rt; function reload() { clearTimeout(rt); rt = setTimeout(async () => { awai
 document.addEventListener("visibilitychange", () => { if (!document.hidden && A.me) reload(); });
 
 async function load() {
-  const [g, v, a, s, p, r] = await Promise.all([
+  const [g, v, a, s, p, r, rt, py, cr] = await Promise.all([
     sb.from("gigs").select("*").order("gig_date").order("setup_time"),
     sb.from("availability").select("gig_id,user_id,created_at").order("created_at"),
     sb.from("assignments").select("gig_id,user_id,checked_in_at"),
     sb.from("swap_requests").select("*").eq("status", "pending").order("created_at"),
     sb.from("profiles").select("*").order("full_name"),
     sb.from("gig_reports").select("*").order("created_at"),
+    sb.from("crew_rates").select("*"),
+    sb.from("crew_pay").select("*"),
+    sb.from("crew_credits").select("*").order("created_at"),
   ]);
+  A.credits = cr.data || [];
+  A.rates = Object.fromEntries((rt.data || []).map((x) => [x.user_id, +x.rate]));
+  A.pay = py.data || [];
   A.reports = r.data || [];
   A.gigs = g.data || []; A.avail = v.data || []; A.assigns = a.data || []; A.swaps = s.data || []; A.people = p.data || [];
 }
@@ -86,7 +92,6 @@ function render() {
           <label>Service starts<input name="service_start" type="time" value="${esc((f.service_start || "").slice(0, 5))}" required></label>
           <label>Service ends<input name="service_end" type="time" value="${esc((f.service_end || "").slice(0, 5))}" required></label>
           <label>Oysters<input name="oysters" type="number" min="0" inputmode="numeric" value="${esc(f.oysters ?? "")}"></label>
-          <label>Pay (shown to crew)<input name="pay" value="${esc(f.pay)}" placeholder="e.g. $40/hr"></label>
           <label>On-site contact<input name="onsite_contact" value="${esc(f.onsite_contact)}" placeholder="Name + phone"></label>
           <label class="span">Event details<textarea name="details" placeholder="Varieties, stations, dress code, parking, load-in…">${esc(f.details)}</textarea></label>
         </div>
@@ -94,12 +99,12 @@ function render() {
         <div class="row"><button class="btn y">${A.editing ? "Save changes" : "Post + notify crew"}</button>${A.editing ? `<span class="muted" style="font-size:13px">Booked crew are told if the time or venue changes.</span>` : `<span class="muted" style="font-size:13px">Every approved crew member gets a notification.</span>`}</div>
       </form>
       <section class="box"><h2>Crew (${crew.filter((p) => p.status === "approved").length})</h2>
-        ${crew.length ? crew.map((p) => `<div class="person"><div><b>${esc(p.full_name || p.email)}</b>${p.status === "inactive" ? ' <span class="muted">(paused)</span>' : ""}<div class="muted" style="font-size:13px">${esc(p.phone)} · ${esc(p.email)}</div></div>${p.status === "approved" ? `<button class="btn ghost sm" data-pause="${p.id}">Pause</button>` : `<button class="btn sm" data-approve="${p.id}">Reactivate</button>`}</div>`).join("") : `<p class="muted">No crew yet. Send them the app link to sign up.</p>`}
+        ${crew.length ? crew.map((p) => `<div class="person"><div style="display:flex;gap:10px;align-items:center">${p.avatar_url ? `<img src="${esc(p.avatar_url)}" alt="" style="width:36px;height:36px;border-radius:50%;object-fit:cover">` : ""}<div><b>${esc(p.full_name || p.email)}</b>${p.status === "inactive" ? ' <span class="muted">(paused)</span>' : ""}<div class="muted" style="font-size:13px">${esc(p.phone)} · ${esc(p.email)}</div></div></div><div class="row"><label class="rate" title="Default pay per gig (only you see this)">$<input type="number" min="0" step="1" inputmode="decimal" placeholder="Rate" value="${A.rates[p.id] ?? ""}" data-rate="${p.id}" aria-label="Default pay per gig for ${esc(p.full_name || p.email)}"><span>/gig</span></label>${p.status === "approved" ? `<button class="btn ghost sm" data-pause="${p.id}">Pause</button>` : `<button class="btn sm" data-approve="${p.id}">Reactivate</button>`}</div></div>`).join("") : `<p class="muted">No crew yet. Send them the app link to sign up.</p>`}
       </section>
     </div>
     <div class="main">
-      <div class="row between"><div class="tabs2">${[["upcoming", "Upcoming"], ["past", "Past"], ["cancelled", "Cancelled"]].map(([k, l]) => `<button aria-pressed="${A.view === k}" data-view="${k}">${l}</button>`).join("")}</div><b>${openSpots} open ${openSpots === 1 ? "spot" : "spots"} to fill</b></div>
-      ${list.length ? list.map(gigCard).join("") : `<div class="empty">No ${A.view} gigs.</div>`}
+      <div class="row between"><div class="tabs2">${[["upcoming", "Upcoming"], ["past", "Past"], ["cancelled", "Cancelled"], ["pay", "Pay"]].map(([k, l]) => `<button aria-pressed="${A.view === k}" data-view="${k}">${l}</button>`).join("")}</div><b>${openSpots} open ${openSpots === 1 ? "spot" : "spots"} to fill</b></div>
+      ${A.view === "pay" ? payView() : list.length ? list.map(gigCard).join("") : `<div class="empty">No ${A.view} gigs.</div>`}
     </div>
   </div>`;
   bind();
@@ -114,6 +119,56 @@ function crewOn(gid) { return A.assigns.filter((a) => a.gig_id === gid).map((a) 
 function swapRow(s) {
   const g = A.gigs.find((x) => x.id === s.gig_id) || {};
   return `<div class="person"><div><b>${esc(nm(s.from_user))}</b> → <b>${esc(nm(s.to_user))}</b><div class="muted" style="font-size:13px">${esc(g.client)} · ${g.gig_date ? day(g.gig_date) : ""}</div></div><div class="row"><button class="btn sm" data-swapok="${s.id}">Approve</button><button class="btn ghost sm" data-swapno="${s.id}">Decline</button></div></div>`;
+}
+
+// ───────── Pay (admin only) ─────────
+const payRow = (gid, uid) => A.pay.find((x) => x.gig_id === gid && x.user_id === uid);
+function payFor(gid, uid) { const r = payRow(gid, uid); return r && r.amount != null ? +r.amount : A.rates[uid] ?? null; }
+const money = (n) => (n == null ? "—" : "$" + (+n).toLocaleString(undefined, { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }));
+function payLines() {
+  const today = todayISO();
+  return A.assigns.map((a) => ({ a, g: A.gigs.find((g) => g.id === a.gig_id) }))
+    .filter(({ g }) => g && g.status === "open" && g.gig_date <= today)
+    .map(({ a, g }) => { const r = payRow(g.id, a.user_id); return { g, uid: a.user_id, amount: payFor(g.id, a.user_id), paid: r && r.paid_at }; })
+    .sort((x, y) => (x.g.gig_date < y.g.gig_date ? -1 : 1));
+}
+function payView() {
+  const lines = payLines(), owed = lines.filter((l) => !l.paid);
+  const by = {}; owed.forEach((l) => (by[l.uid] = by[l.uid] || []).push(l));
+  const cOwed = A.credits.filter((c) => !c.paid_at);
+  cOwed.forEach((c) => { by[c.user_id] = by[c.user_id] || []; });
+  const credTotal = (uid) => cOwed.filter((c) => !uid || c.user_id === uid).reduce((n, c) => n + +c.amount, 0);
+  const crewList = A.people.filter((p) => p.status === "approved" && p.role === "crew");
+  const month = todayISO().slice(0, 7);
+  const paidMonth = lines.filter((l) => l.paid && l.paid.slice(0, 7) === month);
+  const total = (ls) => ls.reduce((n, l) => n + (l.amount || 0), 0);
+  const paidMonthCredits = A.credits.filter((c) => c.paid_at && c.paid_at.slice(0, 7) === month).reduce((n, c) => n + +c.amount, 0);
+  const people = Object.keys(by).sort((a, b) => nm(a).localeCompare(nm(b)));
+  return `<section class="gig"><div class="row between"><div><div class="lbl" style="font-weight:700;color:var(--mute);font-size:12px">OWED FOR GIGS WORKED</div><div style="font-family:Anton,sans-serif;font-size:34px">${money(total(owed) + credTotal())}</div></div>
+      <div style="text-align:right"><div class="muted" style="font-size:13px">Paid this month</div><b>${money(total(paidMonth) + paidMonthCredits)}</b><div><button class="btn ghost sm" id="csv" style="margin-top:6px">Download for accountant (CSV)</button></div></div></div>
+      ${owed.some((l) => l.amount == null) ? `<div class="muted" style="font-size:13px">Some gigs have no pay set. Add a rate next to each person in the Crew list, or type the amount on the gig.</div>` : ""}
+      <form class="row" id="cf" style="border-top:1px solid var(--line);padding-top:12px;align-items:flex-end">
+        <label style="flex:1 1 160px">Referral commission for<select name="user_id" required><option value="">Choose crew…</option>${crewList.map((p) => `<option value="${p.id}">${esc(p.full_name || p.email)}</option>`).join("")}</select></label>
+        <label style="flex:0 1 110px">Amount ($)<input name="amount" type="number" min="0" step="1" inputmode="decimal" required></label>
+        <label style="flex:2 1 200px">What for<input name="note" placeholder="e.g. Referred the Smith wedding"></label>
+        <button class="btn sm">Add</button>
+      </form></section>
+    ${people.length ? people.map((uid) => `<section class="gig"><div class="row between"><div><b style="font-size:18px">${esc(nm(uid))}</b><div class="muted" style="font-size:13px">${by[uid].length ? `${by[uid].length} gig${by[uid].length > 1 ? "s" : ""} unpaid` : "Commission only"}</div></div><div class="row"><b style="font-size:18px">${money(total(by[uid]) + credTotal(uid))}</b><button class="btn sm" data-paidall="${uid}">Mark all paid</button></div></div>
+      ${by[uid].map((l) => `<div class="person"><div>${esc(day(l.g.gig_date))} · ${esc(l.g.client)}</div><div class="row"><label class="rate">$<input type="number" min="0" step="1" inputmode="decimal" value="${l.amount ?? ""}" placeholder="—" data-pay="${l.g.id}:${uid}" aria-label="Pay"></label><button class="btn ghost sm" data-paid="${l.g.id}:${uid}">Paid</button></div></div>`).join("")}
+      ${cOwed.filter((c) => c.user_id === uid).map((c) => `<div class="person"><div>Commission · ${esc(c.note || "Referral")}</div><div class="row"><b>${money(c.amount)}</b><button class="btn ghost sm" data-cpaid="${c.id}">Paid</button><button class="btn ghost sm" data-cdel="${c.id}" aria-label="Remove commission">×</button></div></div>`).join("")}</section>`).join("")
+      : `<div class="empty">Nobody is owed anything right now.</div>`}`;
+}
+async function setPay(gid, uid, patch) {
+  const cur = payRow(gid, uid) || {};
+  const row = { gig_id: gid, user_id: uid, amount: cur.amount ?? payFor(gid, uid), paid_at: cur.paid_at ?? null, ...patch };
+  return sb.from("crew_pay").upsert(row);
+}
+function payCsv() {
+  const rows = [["Date", "Client", "Venue", "Shucker", "Email", "Amount", "Status", "Paid on"]];
+  payLines().forEach((l) => rows.push([l.g.gig_date, l.g.client, l.g.venue, nm(l.uid), person(l.uid).email || "", l.amount ?? "", l.paid ? "Paid" : "Owed", l.paid ? l.paid.slice(0, 10) : ""]));
+  A.credits.forEach((c) => rows.push([c.created_at.slice(0, 10), "Referral commission", c.note || "", nm(c.user_id), person(c.user_id).email || "", c.amount, c.paid_at ? "Paid" : "Owed", c.paid_at ? c.paid_at.slice(0, 10) : ""]));
+  const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = `shuck-crew-pay-${todayISO()}.csv`; a.click();
 }
 
 function reportsBlock(g) {
@@ -134,7 +189,7 @@ function gigCard(g) {
     <div class="row between" style="align-items:flex-start">
       <div><div class="kick">${day(g.gig_date)} · setup ${t12(g.setup_time)} · service ${t12(g.service_start)}–${t12(g.service_end)}</div><div class="title" style="font-size:19px">${esc(g.client)}</div>
       <div class="muted" style="font-size:14px">${esc(g.venue)}</div>
-      <div style="font-size:14px">${esc([g.oysters ? g.oysters + " oysters" : "", g.pay ? "Pay " + g.pay : "", g.details].filter(Boolean).join(" · "))}</div></div>
+      <div style="font-size:14px">${esc([g.oysters ? g.oysters + " oysters" : "", g.details].filter(Boolean).join(" · "))}</div></div>
       <div class="row"><div class="dots" aria-hidden="true">${Array.from({ length: g.shuckers_needed }, (_, i) => `<i class="${i < crew.length ? "on" : ""}"></i>`).join("")}</div><b style="font-size:14px">${full ? "Crew full" : `${crew.length} of ${g.shuckers_needed} filled`}</b></div>
     </div>
     <div class="cols">
@@ -144,6 +199,7 @@ function gigCard(g) {
       </div>
       <div class="pane dk"><div class="lbl">Assigned crew · tap to remove · ✓ checked in</div>
         <div class="row">${crew.length ? crew.map((id) => { const ci = checkedIn(g.id, id); return ci ? `<span class="chip cr in" title="Checked in">✓ ${esc(nm(id))} · ${ci}</span>` : `<button class="chip cr" data-unassign="${g.id}:${id}" aria-label="Remove ${esc(nm(id))}">${esc(nm(id))} ×</button>`; }).join("") : `<span style="font-size:14px;color:var(--soft)">Nobody assigned</span>`}</div>
+        ${crew.length ? `<div class="payrow">${crew.map((id) => `<label>${esc(nm(id).split(" ")[0])} $<input type="number" min="0" step="1" inputmode="decimal" value="${payFor(g.id, id) ?? ""}" placeholder="—" data-pay="${g.id}:${id}" aria-label="Pay for ${esc(nm(id))}"></label>`).join("")}<span>pay · only you see this</span></div>` : ""}
       </div>
     </div>
     ${reportsBlock(g)}
@@ -165,6 +221,14 @@ function bind() {
   root.querySelectorAll("[data-assign]").forEach((b) => { const [g, u] = b.dataset.assign.split(":"); b.onclick = () => assign(+g, u); swipe(b, () => assign(+g, u)); });
   root.querySelectorAll("[data-other]").forEach((s) => (s.onchange = () => s.value && assign(+s.dataset.other, s.value)));
   root.querySelectorAll("[data-unassign]").forEach((b) => { const [g, u] = b.dataset.unassign.split(":"); b.onclick = () => act(sb.from("assignments").delete().eq("gig_id", +g).eq("user_id", u)); });
+  root.querySelectorAll("[data-rate]").forEach((i) => (i.onchange = () => { const v = i.value.trim(); act(v === "" ? sb.from("crew_rates").delete().eq("user_id", i.dataset.rate) : sb.from("crew_rates").upsert({ user_id: i.dataset.rate, rate: Math.max(0, +v) }), "Rate saved"); }));
+  root.querySelectorAll("[data-pay]").forEach((i) => (i.onchange = () => { const [g, u] = i.dataset.pay.split(":"); act(setPay(+g, u, { amount: i.value.trim() === "" ? null : Math.max(0, +i.value) }), "Pay saved"); }));
+  root.querySelectorAll("[data-paid]").forEach((b) => (b.onclick = () => { const [g, u] = b.dataset.paid.split(":"); act(setPay(+g, u, { paid_at: new Date().toISOString() }), "Marked paid"); }));
+  root.querySelectorAll("[data-paidall]").forEach((b) => (b.onclick = () => confirmBtn(b, "Tap again to confirm", () => Promise.all(payLines().filter((l) => !l.paid && l.uid === b.dataset.paidall).map((l) => setPay(l.g.id, l.uid, { paid_at: new Date().toISOString() })).concat(A.credits.some((c) => !c.paid_at && c.user_id === b.dataset.paidall) ? [sb.from("crew_credits").update({ paid_at: new Date().toISOString() }).eq("user_id", b.dataset.paidall).is("paid_at", null)] : [])).then((rs) => rs.find((r) => r.error) || {}))));
+  root.querySelectorAll("[data-cpaid]").forEach((b) => (b.onclick = () => act(sb.from("crew_credits").update({ paid_at: new Date().toISOString() }).eq("id", +b.dataset.cpaid), "Marked paid")));
+  root.querySelectorAll("[data-cdel]").forEach((b) => (b.onclick = () => confirmBtn(b, "Remove?", () => sb.from("crew_credits").delete().eq("id", +b.dataset.cdel))));
+  const cf = $("#cf"); if (cf) cf.onsubmit = (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(cf)); if (!f.user_id || f.amount === "") return toast("Pick a person and amount", ""); act(sb.from("crew_credits").insert({ user_id: f.user_id, amount: Math.max(0, +f.amount), note: f.note.trim() }), "Commission added"); };
+  const csv = $("#csv"); if (csv) csv.onclick = payCsv;
   root.querySelectorAll("[data-swapok]").forEach((b) => (b.onclick = () => act(sb.rpc("decide_swap", { p_id: +b.dataset.swapok, p_approve: true }), "Swap approved")));
   root.querySelectorAll("[data-swapno]").forEach((b) => (b.onclick = () => act(sb.rpc("decide_swap", { p_id: +b.dataset.swapno, p_approve: false }), "Swap declined")));
   root.querySelectorAll("[data-approve]").forEach((b) => (b.onclick = () => act(sb.from("profiles").update({ status: "approved" }).eq("id", b.dataset.approve), "Approved")));

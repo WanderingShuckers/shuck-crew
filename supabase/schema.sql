@@ -18,6 +18,7 @@ create table if not exists public.profiles (
 alter table public.profiles add column if not exists notify_new_gigs boolean not null default true;
 alter table public.profiles add column if not exists notify_weekly boolean not null default true;
 alter table public.profiles add column if not exists notify_day boolean not null default true;
+alter table public.profiles add column if not exists avatar_url text not null default '';
 
 create table if not exists public.gigs (
   id bigint generated always as identity primary key,
@@ -86,6 +87,29 @@ create table if not exists public.reminders_sent (
   user_id uuid references public.profiles on delete cascade,
   kind text not null,
   primary key (gig_id, user_id, kind)
+);
+
+-- Pay is private to Rutvik: a default rate per shucker, plus per-gig amounts and paid status. Crew never see these.
+create table if not exists public.crew_rates (
+  user_id uuid primary key references public.profiles on delete cascade,
+  rate numeric(10,2) not null check (rate >= 0)
+);
+create table if not exists public.crew_pay (
+  gig_id bigint references public.gigs on delete cascade,
+  user_id uuid references public.profiles on delete cascade,
+  amount numeric(10,2) check (amount is null or amount >= 0),
+  paid_at timestamptz,
+  primary key (gig_id, user_id)
+);
+-- Extra money Rutvik owes a shucker outside gig pay, e.g. a referral commission.
+create table if not exists public.crew_credits (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.profiles on delete cascade,
+  amount numeric(10,2) not null check (amount >= 0),
+  kind text not null default 'referral',
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  paid_at timestamptz
 );
 
 -- After-gig recap from each shucker: rating, oysters shucked, a note for Rutvik.
@@ -451,6 +475,36 @@ drop trigger if exists after_report on public.gig_reports;
 create trigger after_report after insert on public.gig_reports
   for each row execute function public.after_report();
 
+-- A shucker's own history for their profile page: gigs worked, their pay and whether it's been paid.
+create or replace function public.my_history()
+returns table (gig_id bigint, gig_date date, client text, venue text, amount numeric, paid_at timestamptz, checked_in_at timestamptz, rating int, oysters int)
+language sql stable security definer set search_path = public as $$
+  select g.id, g.gig_date, g.client, g.venue, coalesce(p.amount, r.rate), p.paid_at, a.checked_in_at, gr.rating, gr.oysters
+  from assignments a
+  join gigs g on g.id = a.gig_id and g.status = 'open' and g.gig_date <= (now() at time zone 'America/New_York')::date
+  left join crew_pay p on p.gig_id = a.gig_id and p.user_id = a.user_id
+  left join crew_rates r on r.user_id = a.user_id
+  left join gig_reports gr on gr.gig_id = a.gig_id and gr.user_id = a.user_id
+  where a.user_id = auth.uid() and is_crew()
+  order by g.gig_date desc;
+$$;
+
+-- Profile photos: public bucket, each person can only write inside their own folder.
+do $$ begin
+  if exists (select 1 from pg_namespace where nspname = 'storage') then
+    insert into storage.buckets (id, name, public) values ('avatars', 'avatars', true) on conflict (id) do nothing;
+    drop policy if exists "avatar insert own" on storage.objects;
+    drop policy if exists "avatar update own" on storage.objects;
+    drop policy if exists "avatar delete own" on storage.objects;
+    create policy "avatar insert own" on storage.objects for insert to authenticated
+      with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+    create policy "avatar update own" on storage.objects for update to authenticated
+      using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+    create policy "avatar delete own" on storage.objects for delete to authenticated
+      using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+  end if;
+end $$;
+
 -- Internal functions are not callable from the app.
 revoke execute on function public.send_reminders() from public, anon, authenticated;
 revoke execute on function public.handle_new_user() from public, anon, authenticated;
@@ -467,6 +521,9 @@ alter table public.notifications enable row level security;
 alter table public.push_subscriptions enable row level security;
 alter table public.reminders_sent enable row level security;
 alter table public.gig_reports enable row level security;
+alter table public.crew_rates enable row level security;
+alter table public.crew_pay enable row level security;
+alter table public.crew_credits enable row level security;
 alter table public.weekly_digest_sent enable row level security;
 
 do $$ declare t text; p record; begin
@@ -493,6 +550,12 @@ create policy "avail remove" on public.availability for delete using (user_id = 
 create policy "assign read" on public.assignments for select using (is_admin() or is_on_gig(gig_id));
 
 -- gig reports: you file and edit your own for gigs you worked; admin sees all.
+-- pay: admin only.
+create policy "rates admin" on public.crew_rates for all using (is_admin()) with check (is_admin());
+create policy "pay admin" on public.crew_pay for all using (is_admin()) with check (is_admin());
+create policy "credits admin" on public.crew_credits for all using (is_admin()) with check (is_admin());
+-- each shucker can read their own commissions (gig pay comes through my_history()).
+create policy "credits own read" on public.crew_credits for select using (user_id = auth.uid());
 create policy "report read" on public.gig_reports for select using (user_id = auth.uid() or is_admin());
 create policy "report add" on public.gig_reports for insert with check (user_id = auth.uid() and is_on_gig(gig_id) and is_crew());
 create policy "report edit" on public.gig_reports for update using (user_id = auth.uid()) with check (user_id = auth.uid() and is_on_gig(gig_id));
@@ -513,8 +576,10 @@ grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on public.profiles, public.gigs, public.availability, public.assignments,
   public.swap_requests, public.notifications, public.push_subscriptions to authenticated;
 grant select, insert, update on public.gig_reports to authenticated;
+grant select, insert, update, delete on public.crew_rates, public.crew_pay, public.crew_credits to authenticated;
+revoke all on public.crew_rates, public.crew_pay, public.crew_credits from anon;
 revoke all on public.app_settings, public.reminders_sent, public.weekly_digest_sent from anon, authenticated;
-grant execute on function public.check_in(bigint), public.request_swap(bigint, uuid), public.cancel_swap(bigint), public.decide_swap(bigint, boolean),
+grant execute on function public.my_history(), public.check_in(bigint), public.request_swap(bigint, uuid), public.cancel_swap(bigint), public.decide_swap(bigint, boolean),
   public.is_admin(), public.is_crew(), public.is_on_gig(bigint), public.gig_fill() to authenticated;
 
 -- Live updates in the app and dashboard.
