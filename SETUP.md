@@ -36,3 +36,11 @@ Edit `docs/config.js`: Project URL + anon (publishable) key from Project Setting
 - New gig → all approved crew. Assigned → that person. Swap request → admins + the person asked. Swap decided → requester (+ "You're booked" for the new person).
 - Reminders: `pg_cron` runs `send_reminders()` every 15 minutes; it sends 7-day and 24-hour reminders (New York time) once per person per gig.
 - A gig can never have more people assigned than spots (database rule), and stays in New gigs until it's full.
+
+## Later: custom address
+
+Point **crew.wanderingshuckers.com** at the app (it goes with the business's move to wanderingshuckers.com):
+1. At the domain's DNS provider, add a CNAME record: `crew` → `wanderingshuckers.github.io`.
+2. In GitHub → shuck-crew → Settings → Pages → Custom domain, enter `crew.wanderingshuckers.com` and turn on Enforce HTTPS.
+3. In Supabase → Authentication → URL Configuration, change Site URL to `https://crew.wanderingshuckers.com/`.
+4. Shuckers re-add the app to their Home Screen from the new address and turn notifications on again.
