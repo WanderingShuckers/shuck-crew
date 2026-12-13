@@ -1,6 +1,6 @@
 # Shuck Crew
 
-The Wandering Shuckers crew app: freelancers sign up, get notified of new gigs, tap "I'm available", see their booked gigs and crewmates, get reminders a week and a day out, and request swaps. Rutvik posts gigs, assigns crew, and approves swaps and sign-ups from the backend.
+The Wandering Shuckers crew app: freelancers sign up, get notified of new gigs, tap "I'm available", see their booked gigs and crewmates, get a Monday rundown of the week plus a reminder a day before each gig, and request swaps. Rutvik posts gigs, assigns crew, and approves swaps and sign-ups from the backend.
 
 - `docs/` the app (plain HTML/JS, no build step). `index.html` is the crew app, `admin.html` is the backend.
 - `supabase/schema.sql` database, rules, notifications and reminders.

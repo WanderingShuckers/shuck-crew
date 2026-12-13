@@ -193,7 +193,7 @@ function mineCard(g) {
     ${timesBlock(g)}${facts(g)}
     ${g.onsite_contact ? `<div style="font-size:14px">On-site contact: ${esc(g.onsite_contact)}</div>` : ""}
     <div style="font-size:14px">Working with: <b style="color:var(--y)">${mates.length ? esc(mates.join(", ")) : "just you"}</b></div>
-    <div style="font-size:12px;color:var(--soft)">Reminders: 1 week out and 24 hours before</div>
+    <div style="font-size:12px;color:var(--soft)">Reminders: Monday morning for the week, and 24 hours before each gig</div>
     <div class="row"><a class="btn sm y" style="text-decoration:none" href="${mapsUrl(g.venue)}" target="_blank" rel="noopener">Directions</a><button class="btn sm ghost-l" data-ics="${g.id}">Add to calendar</button></div>
     ${swapUI}
   </article>`;

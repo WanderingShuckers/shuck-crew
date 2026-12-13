@@ -300,28 +300,51 @@ begin
 end $$;
 
 -- Reminders: 7 days and 24 hours before setup time (New York time). Runs every 15 minutes.
+create table if not exists public.weekly_digest_sent (
+  user_id uuid references public.profiles on delete cascade,
+  week_start date not null,
+  primary key (user_id, week_start)
+);
+
+-- Reminders, run every 15 minutes:
+--  * Monday 8 AM (New York): one push per shucker with their gigs for the week.
+--  * 24 hours before setup: a confirmation push for each booked gig.
 create or replace function public.send_reminders() returns void
 language plpgsql security definer set search_path = public as $$
-declare r record;
+declare r record; local_now timestamp := now() at time zone 'America/New_York';
+        wk date := date_trunc('week', now() at time zone 'America/New_York')::date;
 begin
+  if extract(isodow from local_now) = 1 and local_now::time >= time '08:00' then
+    for r in
+      select a.user_id, count(*)::int as n,
+             string_agg(to_char(g.gig_date, 'Dy') || ' ' || g.client, ', ' order by g.gig_date, g.setup_time) as list
+      from assignments a
+      join gigs g on g.id = a.gig_id and g.status = 'open'
+      where g.gig_date between wk and wk + 6
+        and not exists (select 1 from weekly_digest_sent w where w.user_id = a.user_id and w.week_start = wk)
+      group by a.user_id
+    loop
+      insert into weekly_digest_sent values (r.user_id, wk) on conflict do nothing;
+      insert into notifications (user_id, gig_id, kind, title, body)
+      values (r.user_id, null, 'reminder',
+              'This week: ' || r.n || ' Wandering Shuckers gig' || case when r.n = 1 then '' else 's' end,
+              r.list);
+    end loop;
+  end if;
+
   for r in
-    select a.gig_id, a.user_id, g.client, g.venue, g, k.kind
+    select a.gig_id, a.user_id, g.client, g.venue, g
     from assignments a
     join gigs g on g.id = a.gig_id and g.status = 'open'
-    cross join (values ('week', interval '7 days'), ('day', interval '24 hours')) as k(kind, lead)
-    where ((g.gig_date + g.setup_time) at time zone 'America/New_York') - k.lead <= now()
+    where ((g.gig_date + g.setup_time) at time zone 'America/New_York') - interval '24 hours' <= now()
       and ((g.gig_date + g.setup_time) at time zone 'America/New_York') > now()
-      and not exists (select 1 from reminders_sent s where s.gig_id = a.gig_id and s.user_id = a.user_id and s.kind = k.kind)
-      -- skip the week reminder if we're already inside 24 hours
-      and not (k.kind = 'week' and ((g.gig_date + g.setup_time) at time zone 'America/New_York') - interval '24 hours' <= now())
+      and not exists (select 1 from reminders_sent s where s.gig_id = a.gig_id and s.user_id = a.user_id and s.kind = 'day')
   loop
-    insert into reminders_sent values (r.gig_id, r.user_id, r.kind) on conflict do nothing;
+    insert into reminders_sent values (r.gig_id, r.user_id, 'day') on conflict do nothing;
     insert into notifications (user_id, gig_id, kind, title, body)
     values (r.user_id, r.gig_id, 'reminder',
-            case when r.kind = 'week' then
-                   case when (r.g).gig_date - (now() at time zone 'America/New_York')::date >= 6 then 'Next week: ' else 'Coming up: ' end
-                 when (r.g).gig_date = (now() at time zone 'America/New_York')::date then 'Today: '
-                 else 'Tomorrow: ' end || r.client,
+            case when (r.g).gig_date = local_now::date then 'Today: ' else 'Tomorrow: ' end
+              || r.client || ' (you''re confirmed)',
             fmt_gig(r.g) || ' · ' || r.venue);
   end loop;
 end $$;
@@ -367,6 +390,7 @@ alter table public.swap_requests enable row level security;
 alter table public.notifications enable row level security;
 alter table public.push_subscriptions enable row level security;
 alter table public.reminders_sent enable row level security;
+alter table public.weekly_digest_sent enable row level security;
 
 do $$ declare t text; p record; begin
   for p in select policyname, tablename from pg_policies where schemaname = 'public' loop
@@ -406,7 +430,7 @@ create policy "push own" on public.push_subscriptions for all using (user_id = a
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on public.profiles, public.gigs, public.availability, public.assignments,
   public.swap_requests, public.notifications, public.push_subscriptions to authenticated;
-revoke all on public.app_settings, public.reminders_sent from anon, authenticated;
+revoke all on public.app_settings, public.reminders_sent, public.weekly_digest_sent from anon, authenticated;
 grant execute on function public.request_swap(bigint, uuid), public.cancel_swap(bigint), public.decide_swap(bigint, boolean),
   public.is_admin(), public.is_crew(), public.is_on_gig(bigint), public.gig_fill() to authenticated;
 
