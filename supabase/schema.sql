@@ -14,6 +14,10 @@ create table if not exists public.profiles (
   status text not null default 'pending' check (status in ('pending','approved','inactive')),
   created_at timestamptz not null default now()
 );
+-- Each shucker's notification choices (set in the app's profile screen).
+alter table public.profiles add column if not exists notify_new_gigs boolean not null default true;
+alter table public.profiles add column if not exists notify_weekly boolean not null default true;
+alter table public.profiles add column if not exists notify_day boolean not null default true;
 
 create table if not exists public.gigs (
   id bigint generated always as identity primary key,
@@ -320,6 +324,7 @@ begin
              string_agg(to_char(g.gig_date, 'Dy') || ' ' || g.client, ', ' order by g.gig_date, g.setup_time) as list
       from assignments a
       join gigs g on g.id = a.gig_id and g.status = 'open'
+      join profiles p on p.id = a.user_id and p.notify_weekly
       where g.gig_date between wk and wk + 6
         and not exists (select 1 from weekly_digest_sent w where w.user_id = a.user_id and w.week_start = wk)
       group by a.user_id
@@ -336,6 +341,7 @@ begin
     select a.gig_id, a.user_id, g.client, g.venue, g
     from assignments a
     join gigs g on g.id = a.gig_id and g.status = 'open'
+    join profiles p on p.id = a.user_id and p.notify_day
     where ((g.gig_date + g.setup_time) at time zone 'America/New_York') - interval '24 hours' <= now()
       and ((g.gig_date + g.setup_time) at time zone 'America/New_York') > now()
       and not exists (select 1 from reminders_sent s where s.gig_id = a.gig_id and s.user_id = a.user_id and s.kind = 'day')
@@ -363,6 +369,8 @@ begin
   select value into secret from app_settings where key = 'push_secret';
   if url is null or secret is null then return new; end if;
   if not exists (select 1 from push_subscriptions where user_id = new.user_id) then return new; end if;
+  -- New-gig alerts still land in the app's Alerts tab; only the phone push is skipped if they turned it off.
+  if new.kind = 'new_gig' and exists (select 1 from profiles where id = new.user_id and not notify_new_gigs) then return new; end if;
   perform net.http_post(
     url := url,
     headers := jsonb_build_object('Content-Type','application/json','x-push-secret', secret),

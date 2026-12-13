@@ -7,7 +7,8 @@ const t12 = (t) => { if (!t) return ""; const [h, m] = t.split(":").map(Number);
 const day = (d) => new Date(d + "T12:00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 const ago = (ts) => { const s = (Date.now() - new Date(ts)) / 1000; if (s < 60) return "Just now"; if (s < 3600) return Math.floor(s / 60) + "m ago"; if (s < 86400) return Math.floor(s / 3600) + "h ago"; return new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric" }); };
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
-const mapsUrl = (a) => "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(a);
+// iPhone: Apple Maps (opens the Maps app). Android and others: Google Maps (opens the Maps app if installed).
+const mapsUrl = (a) => (isIOS() ? "https://maps.apple.com/?q=" : "https://www.google.com/maps/search/?api=1&query=") + encodeURIComponent(a);
 
 let toastTimer;
 function toast(title, body) {

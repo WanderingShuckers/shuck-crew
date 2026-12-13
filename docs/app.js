@@ -193,7 +193,6 @@ function mineCard(g) {
     ${timesBlock(g)}${facts(g)}
     ${g.onsite_contact ? `<div style="font-size:14px">On-site contact: ${esc(g.onsite_contact)}</div>` : ""}
     <div style="font-size:14px">Working with: <b style="color:var(--y)">${mates.length ? esc(mates.join(", ")) : "just you"}</b></div>
-    <div style="font-size:12px;color:var(--soft)">Reminders: Monday morning for the week, and 24 hours before each gig</div>
     <div class="row"><a class="btn sm y" style="text-decoration:none" href="${mapsUrl(g.venue)}" target="_blank" rel="noopener">Directions</a><button class="btn sm ghost-l" data-ics="${g.id}">Add to calendar</button></div>
     ${swapUI}
   </article>`;
@@ -259,6 +258,12 @@ function openSettings() {
     <div class="muted" style="font-size:14px">Signed in as ${esc(S.me.email)}</div>
     <div class="muted" style="font-size:14px">Notifications: <b style="color:var(--ink)">${S.pushOn ? "on for this phone" : "off"}</b></div>
     ${S.pushOn ? "" : `<button type="button" class="btn sea" id="sPush">Turn on notifications</button>`}
+    <fieldset class="prefs"><legend>Notify me about</legend>
+      <label class="pref"><span><b>New gigs</b><small>When Rutvik posts a gig</small></span><input type="checkbox" name="notify_new_gigs" ${S.me.notify_new_gigs !== false ? "checked" : ""}></label>
+      <label class="pref"><span><b>Monday rundown</b><small>Your gigs for the week, Monday 8 AM</small></span><input type="checkbox" name="notify_weekly" ${S.me.notify_weekly !== false ? "checked" : ""}></label>
+      <label class="pref"><span><b>24 hours before</b><small>Confirmation the day before each gig</small></span><input type="checkbox" name="notify_day" ${S.me.notify_day !== false ? "checked" : ""}></label>
+      <small class="muted">Being booked, swaps and changes to your gigs always notify you.</small>
+    </fieldset>
     <button class="btn y" type="submit">Save</button>
     ${S.me.role === "admin" ? `<a class="btn ghost" style="text-align:center;text-decoration:none" href="admin.html">Open the backend</a>` : ""}
     <div class="row between"><button type="button" class="btn ghost" id="sOut">Sign out</button><button type="button" class="btn ghost" id="sClose">Close</button></div>
@@ -272,8 +277,10 @@ function openSettings() {
   el.querySelector("form").onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
-    const { error } = await sb.from("profiles").update({ full_name: f.full_name.trim(), phone: f.phone.trim() }).eq("id", S.me.id);
+    const upd = { full_name: f.full_name.trim(), phone: f.phone.trim(),
+      notify_new_gigs: "notify_new_gigs" in f, notify_weekly: "notify_weekly" in f, notify_day: "notify_day" in f };
+    const { error } = await sb.from("profiles").update(upd).eq("id", S.me.id);
     if (error) return toast("Didn't save", error.message);
-    S.me.full_name = f.full_name.trim(); S.me.phone = f.phone.trim(); close(); render(); toast("Saved", "");
+    Object.assign(S.me, upd); close(); render(); toast("Saved", "");
   };
 }
