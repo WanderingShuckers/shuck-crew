@@ -49,6 +49,8 @@ create table if not exists public.assignments (
   created_at timestamptz not null default now(),
   primary key (gig_id, user_id)
 );
+alter table public.assignments add column if not exists checked_in_at timestamptz;
+
 
 create table if not exists public.swap_requests (
   id bigint generated always as identity primary key,
@@ -214,7 +216,7 @@ begin
   select * into g from gigs where id = new.gig_id;
   insert into notifications (user_id, gig_id, kind, title, body)
   values (new.user_id, g.id, 'assigned', 'You''re booked: ' || g.client,
-          fmt_gig(g) || '. Reminders go out a week and 24 hours before.');
+          fmt_gig(g) || '. You''ll get a reminder 24 hours before.');
   return new;
 end $$;
 drop trigger if exists after_assign on public.assignments;
@@ -384,6 +386,27 @@ drop trigger if exists push_notification on public.notifications;
 create trigger push_notification after insert on public.notifications
   for each row execute function public.push_notification();
 
+-- Day-of check-in: a booked shucker taps "I'm here" on the gig date (New York time). Rutvik gets a notification.
+create or replace function public.check_in(p_gig bigint) returns timestamptz
+language plpgsql security definer set search_path = public as $$
+declare g gigs; t timestamptz;
+begin
+  select * into g from gigs where id = p_gig;
+  if g.id is null or g.status <> 'open' then raise exception 'Gig not found'; end if;
+  if g.gig_date <> (now() at time zone 'America/New_York')::date then raise exception 'Check-in opens on the day of the gig'; end if;
+  update assignments set checked_in_at = coalesce(checked_in_at, now())
+   where gig_id = p_gig and user_id = auth.uid() returning checked_in_at into t;
+  if t is null then raise exception 'You''re not booked on this gig'; end if;
+  if t = now() then
+    insert into notifications (user_id, gig_id, kind, title, body)
+    select p.id, g.id, 'checkin',
+           (select coalesce(nullif(full_name, ''), email) from profiles where id = auth.uid()) || ' checked in',
+           g.client || ' · ' || to_char(now() at time zone 'America/New_York', 'FMHH12:MI AM')
+    from profiles p where p.role = 'admin' and p.status = 'approved';
+  end if;
+  return t;
+end $$;
+
 -- Internal functions are not callable from the app.
 revoke execute on function public.send_reminders() from public, anon, authenticated;
 revoke execute on function public.handle_new_user() from public, anon, authenticated;
@@ -439,7 +462,7 @@ grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on public.profiles, public.gigs, public.availability, public.assignments,
   public.swap_requests, public.notifications, public.push_subscriptions to authenticated;
 revoke all on public.app_settings, public.reminders_sent, public.weekly_digest_sent from anon, authenticated;
-grant execute on function public.request_swap(bigint, uuid), public.cancel_swap(bigint), public.decide_swap(bigint, boolean),
+grant execute on function public.check_in(bigint), public.request_swap(bigint, uuid), public.cancel_swap(bigint), public.decide_swap(bigint, boolean),
   public.is_admin(), public.is_crew(), public.is_on_gig(bigint), public.gig_fill() to authenticated;
 
 -- Live updates in the app and dashboard.

@@ -36,7 +36,7 @@ async function load() {
   const [g, v, a, s, p] = await Promise.all([
     sb.from("gigs").select("*").order("gig_date").order("setup_time"),
     sb.from("availability").select("gig_id,user_id,created_at").order("created_at"),
-    sb.from("assignments").select("gig_id,user_id"),
+    sb.from("assignments").select("gig_id,user_id,checked_in_at"),
     sb.from("swap_requests").select("*").eq("status", "pending").order("created_at"),
     sb.from("profiles").select("*").order("full_name"),
   ]);
@@ -103,6 +103,10 @@ function render() {
   bind();
 }
 
+function checkedIn(gid, uid) {
+  const a = A.assigns.find((x) => x.gig_id === gid && x.user_id === uid);
+  return a && a.checked_in_at ? new Date(a.checked_in_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+}
 function crewOn(gid) { return A.assigns.filter((a) => a.gig_id === gid).map((a) => a.user_id); }
 
 function swapRow(s) {
@@ -126,8 +130,8 @@ function gigCard(g) {
         <div class="row">${av.length ? av.map((id) => `<button class="chip av" data-assign="${g.id}:${id}" ${full ? "disabled" : ""}>${esc(nm(id))} <span>+ Assign</span></button>`).join("") : `<span class="muted" style="font-size:14px">No one yet</span>`}</div>
         ${!full && others.length && g.status === "open" ? `<label style="font-weight:600;font-size:12px;color:var(--mute)">Assign someone else<select data-other="${g.id}"><option value="">Choose crew…</option>${others.map((p) => `<option value="${p.id}">${esc(p.full_name)}</option>`).join("")}</select></label>` : ""}
       </div>
-      <div class="pane dk"><div class="lbl">Assigned crew · tap to remove</div>
-        <div class="row">${crew.length ? crew.map((id) => `<button class="chip cr" data-unassign="${g.id}:${id}" aria-label="Remove ${esc(nm(id))}">${esc(nm(id))} ×</button>`).join("") : `<span style="font-size:14px;color:var(--soft)">Nobody assigned</span>`}</div>
+      <div class="pane dk"><div class="lbl">Assigned crew · tap to remove · ✓ checked in</div>
+        <div class="row">${crew.length ? crew.map((id) => { const ci = checkedIn(g.id, id); return ci ? `<span class="chip cr in" title="Checked in">✓ ${esc(nm(id))} · ${ci}</span>` : `<button class="chip cr" data-unassign="${g.id}:${id}" aria-label="Remove ${esc(nm(id))}">${esc(nm(id))} ×</button>`; }).join("") : `<span style="font-size:14px;color:var(--soft)">Nobody assigned</span>`}</div>
       </div>
     </div>
     <div class="row">${g.status === "open" ? `<button class="btn ghost sm" data-edit="${g.id}">Edit</button><button class="btn ghost sm" data-cancelgig="${g.id}">Cancel gig</button>` : `<button class="btn ghost sm" data-reopen="${g.id}">Reopen</button>`}</div>

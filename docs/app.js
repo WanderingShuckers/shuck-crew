@@ -48,7 +48,7 @@ async function load() {
   const uid = S.me.id;
   const [g, a, f, v, s, p, n] = await Promise.all([
     sb.from("gigs").select("*").eq("status", "open").gte("gig_date", todayISO()).order("gig_date").order("setup_time"),
-    sb.from("assignments").select("gig_id,user_id"),
+    sb.from("assignments").select("gig_id,user_id,checked_in_at"),
     sb.rpc("gig_fill"),
     sb.from("availability").select("gig_id").eq("user_id", uid),
     sb.from("swap_requests").select("*").eq("status", "pending"),
@@ -141,6 +141,7 @@ function render() {
     <nav class="tabs">${["new", "mine", "alerts"].map((k) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ""}>${titles[k]}${k === "alerts" && unread ? `<span class="dot">${unread}</span>` : ""}</button>`).join("")}</nav>`;
   root.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; try { localStorage.setItem(LS_TAB, S.tab); } catch {} S.swapFor = null; render(); scrollTo(0, 0); if (S.tab === "alerts") markRead(); }));
   root.querySelectorAll("[data-avail]").forEach((b) => (b.onclick = () => toggleAvail(+b.dataset.avail)));
+  root.querySelectorAll("[data-checkin]").forEach((b) => (b.onclick = () => checkIn(+b.dataset.checkin, b)));
   root.querySelectorAll("[data-swap]").forEach((b) => (b.onclick = () => { S.swapFor = +b.dataset.swap; render(); }));
   root.querySelectorAll("[data-swapcancel]").forEach((b) => (b.onclick = () => cancelSwap(+b.dataset.swapcancel)));
   root.querySelectorAll("[data-closepick]").forEach((b) => (b.onclick = () => { S.swapFor = null; render(); }));
@@ -177,6 +178,13 @@ function newCard(g) {
   </article>`;
 }
 
+function checkInUI(g) {
+  if (g.gig_date !== todayISO()) return "";
+  const mine = S.assigns.find((a) => a.gig_id === g.id && a.user_id === S.me.id);
+  if (mine && mine.checked_in_at) return `<div class="checked">✓ Checked in at ${new Date(mine.checked_in_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</div>`;
+  return `<button class="btn y full" data-checkin="${g.id}">I'm here · check in</button>`;
+}
+
 function mineCard(g) {
   const uid = S.me.id, mates = crewOn(g.id).filter((id) => id !== uid).map(nameOf);
   const sw = S.swaps.find((s) => s.gig_id === g.id && s.from_user === uid);
@@ -193,6 +201,7 @@ function mineCard(g) {
     ${timesBlock(g)}${facts(g)}
     ${g.onsite_contact ? `<div style="font-size:14px">On-site contact: ${esc(g.onsite_contact)}</div>` : ""}
     <div style="font-size:14px">Working with: <b style="color:var(--y)">${mates.length ? esc(mates.join(", ")) : "just you"}</b></div>
+    ${checkInUI(g)}
     <div class="row"><a class="btn sm y" style="text-decoration:none" href="${mapsUrl(g.venue)}" target="_blank" rel="noopener">Directions</a><button class="btn sm ghost-l" data-ics="${g.id}">Add to calendar</button></div>
     ${swapUI}
   </article>`;
@@ -213,6 +222,15 @@ async function toggleAvail(gid) {
   S.busy = false;
   if (error) { on ? S.avail.add(gid) : S.avail.delete(gid); render(); return toast("Didn't save", error.message); }
   toast(on ? "Taken off the list" : "Rutvik can see you're free", on ? "" : "You'll get a notification if you're booked.");
+}
+
+async function checkIn(gid, btn) {
+  btn.disabled = true;
+  const { data, error } = await sb.rpc("check_in", { p_gig: gid });
+  if (error) { btn.disabled = false; return toast("Didn't check in", error.message); }
+  const mine = S.assigns.find((a) => a.gig_id === gid && a.user_id === S.me.id);
+  if (mine) mine.checked_in_at = data;
+  render(); toast("You're checked in", "Rutvik can see you've arrived.");
 }
 
 async function requestSwap(gid, to, name) {
