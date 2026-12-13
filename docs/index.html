@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Shuck Crew</title>
+<meta name="theme-color" content="#21374a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Shuck Crew">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+<style>
+body{min-height:100dvh}
+.app{max-width:480px;margin:0 auto;min-height:100dvh;display:flex;flex-direction:column}
+.hero{background:var(--ink);color:var(--bg);flex:1;padding:calc(48px + env(safe-area-inset-top)) 24px calc(28px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:14px}
+.hero h1{font-size:40px}
+.hero input{background:#fff;border:0}
+.hero label{color:var(--bg)}
+.hero a,.linkbtn{color:var(--y);background:none;border:0;font-weight:700;padding:10px 0;text-decoration:underline}
+.top{padding:calc(20px + env(safe-area-inset-top)) 20px 10px;display:flex;justify-content:space-between;align-items:flex-end;gap:10px}
+.top h1{font-size:30px}
+.iconbtn{width:44px;height:44px;border-radius:50%;border:0;background:var(--ink);color:var(--y);display:grid;place-items:center}
+.list{flex:1;padding:4px 16px 110px;display:flex;flex-direction:column;gap:12px}
+nav.tabs{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);padding:6px 8px calc(10px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(3,minmax(0,1fr));max-width:480px;margin:0 auto}
+nav.tabs button{background:none;border:0;min-height:52px;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;font-weight:700;color:var(--mute);position:relative}
+nav.tabs button::before{content:"";width:26px;height:4px;border-radius:4px;background:transparent}
+nav.tabs button[aria-current=page]{color:var(--ink)}
+nav.tabs button[aria-current=page]::before{background:var(--y)}
+.dot{position:absolute;top:4px;left:calc(50% + 14px);background:#b3412e;color:#fff;border-radius:999px;font-size:11px;padding:1px 6px}
+.banner{margin:0 16px 8px;background:var(--ok);border:1px solid var(--y);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;font-size:14px}
+.sheet{position:fixed;inset:0;background:rgba(25,40,54,.6);display:flex;align-items:flex-end;justify-content:center;z-index:40}
+.sheet .in{background:var(--bg);width:100%;max-width:480px;border-radius:24px 24px 0 0;padding:22px 20px calc(22px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:12px;max-height:85dvh;overflow:auto}
+.dark a{color:var(--y)}
+</style>
+</head>
+<body>
+<div class="app" id="root"><div class="hero"><h1>Shuck Crew</h1><p>Loading…</p></div></div>
+<script src="vendor/supabase.js"></script>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

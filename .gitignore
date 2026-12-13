@@ -1,0 +1,4 @@
+SECRET*
+*.secret
+.DS_Store
+supabase/.temp

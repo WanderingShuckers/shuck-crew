@@ -1,0 +1,401 @@
+-- The Wandering Shuckers · Crew app database
+-- Run once in Supabase > SQL Editor. Safe to re-run: it drops nothing that holds data.
+
+create extension if not exists pg_net;
+create extension if not exists pg_cron;
+
+-- ───────────── Tables ─────────────
+create table if not exists public.profiles (
+  id uuid primary key references auth.users on delete cascade,
+  full_name text not null default '',
+  phone text not null default '',
+  email text not null default '',
+  role text not null default 'crew' check (role in ('crew','admin')),
+  status text not null default 'pending' check (status in ('pending','approved','inactive')),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.gigs (
+  id bigint generated always as identity primary key,
+  client text not null,
+  venue text not null,
+  gig_date date not null,
+  setup_time time not null,
+  service_start time not null,
+  service_end time not null,
+  oysters int,
+  shuckers_needed int not null default 1 check (shuckers_needed between 1 and 30),
+  details text not null default '',
+  pay text not null default '',
+  onsite_contact text not null default '',
+  status text not null default 'open' check (status in ('open','cancelled')),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.availability (
+  gig_id bigint references public.gigs on delete cascade,
+  user_id uuid references public.profiles on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (gig_id, user_id)
+);
+
+create table if not exists public.assignments (
+  gig_id bigint references public.gigs on delete cascade,
+  user_id uuid references public.profiles on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (gig_id, user_id)
+);
+
+create table if not exists public.swap_requests (
+  id bigint generated always as identity primary key,
+  gig_id bigint not null references public.gigs on delete cascade,
+  from_user uuid not null references public.profiles on delete cascade,
+  to_user uuid not null references public.profiles on delete cascade,
+  status text not null default 'pending' check (status in ('pending','approved','declined','cancelled')),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.notifications (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.profiles on delete cascade,
+  gig_id bigint references public.gigs on delete cascade,
+  kind text not null default 'info',
+  title text not null,
+  body text not null default '',
+  read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists notifications_user_idx on public.notifications (user_id, created_at desc);
+
+create table if not exists public.push_subscriptions (
+  endpoint text primary key,
+  user_id uuid not null references public.profiles on delete cascade,
+  p256dh text not null,
+  auth text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.reminders_sent (
+  gig_id bigint references public.gigs on delete cascade,
+  user_id uuid references public.profiles on delete cascade,
+  kind text not null,
+  primary key (gig_id, user_id, kind)
+);
+
+-- Private settings (push function URL + shared secret). No one but the database can read it.
+create table if not exists public.app_settings (key text primary key, value text not null);
+alter table public.app_settings enable row level security;
+
+-- ───────────── Helpers ─────────────
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from profiles where id = auth.uid() and role = 'admin' and status = 'approved');
+$$;
+
+create or replace function public.is_crew() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from profiles where id = auth.uid() and status = 'approved');
+$$;
+
+create or replace function public.fmt_gig(g public.gigs) returns text
+language sql immutable as $$
+  select to_char(g.gig_date, 'Dy, Mon FMDD') || ' · setup ' || to_char(g.setup_time, 'FMHH12:MI AM');
+$$;
+
+-- New sign-up → profile row (waits for approval). The very first account becomes the admin.
+create or replace function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare first boolean;
+begin
+  select not exists (select 1 from profiles) into first;
+  insert into profiles (id, full_name, phone, email, role, status)
+  values (new.id,
+          coalesce(new.raw_user_meta_data->>'full_name',''),
+          coalesce(new.raw_user_meta_data->>'phone',''),
+          coalesce(new.email,''),
+          case when first then 'admin' else 'crew' end,
+          case when first then 'approved' else 'pending' end);
+  if not first then
+    insert into notifications (user_id, kind, title, body)
+    select id, 'signup', 'New crew sign-up', coalesce(new.raw_user_meta_data->>'full_name', new.email) || ' is waiting for approval.'
+    from profiles where role = 'admin' and status = 'approved';
+  end if;
+  return new;
+end $$;
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- Crew can only change their own name/phone; role and status are admin-only.
+create or replace function public.guard_profile() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_admin() and (new.role <> old.role or new.status <> old.status or new.id <> old.id) then
+    raise exception 'Only an admin can change role or status';
+  end if;
+  return new;
+end $$;
+drop trigger if exists guard_profile on public.profiles;
+create trigger guard_profile before update on public.profiles
+  for each row execute function public.guard_profile();
+
+-- New gig → notify every approved crew member.
+create or replace function public.on_gig_created() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into notifications (user_id, gig_id, kind, title, body)
+  select p.id, new.id, 'new_gig', 'New gig: ' || new.client,
+         fmt_gig(new) || ' · ' || new.shuckers_needed || case when new.shuckers_needed = 1 then ' shucker needed' else ' shuckers needed' end
+  from profiles p where p.status = 'approved' and p.role = 'crew';
+  return new;
+end $$;
+drop trigger if exists gig_created on public.gigs;
+create trigger gig_created after insert on public.gigs
+  for each row execute function public.on_gig_created();
+
+-- Cancelled gig → tell the assigned crew.
+create or replace function public.on_gig_updated() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.status = 'cancelled' and old.status <> 'cancelled' then
+    insert into notifications (user_id, gig_id, kind, title, body)
+    select a.user_id, new.id, 'cancelled', 'Gig cancelled: ' || new.client, fmt_gig(new)
+    from assignments a where a.gig_id = new.id;
+  elsif (new.gig_date, new.setup_time, new.service_start, new.service_end, new.venue)
+     is distinct from (old.gig_date, old.setup_time, old.service_start, old.service_end, old.venue) then
+    insert into notifications (user_id, gig_id, kind, title, body)
+    select a.user_id, new.id, 'changed', 'Gig updated: ' || new.client, 'Check the new details · ' || fmt_gig(new)
+    from assignments a where a.gig_id = new.id;
+    delete from reminders_sent where gig_id = new.id;
+  end if;
+  return new;
+end $$;
+drop trigger if exists gig_updated on public.gigs;
+create trigger gig_updated after update on public.gigs
+  for each row execute function public.on_gig_updated();
+
+-- Assignment: no more people than spots; notify the person.
+create or replace function public.before_assign() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare need int; have int;
+begin
+  select shuckers_needed into need from gigs where id = new.gig_id for update;
+  select count(*) into have from assignments where gig_id = new.gig_id;
+  if have >= need then raise exception 'All % spots on this gig are already filled', need; end if;
+  return new;
+end $$;
+drop trigger if exists before_assign on public.assignments;
+create trigger before_assign before insert on public.assignments
+  for each row execute function public.before_assign();
+
+create or replace function public.after_assign() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare g gigs;
+begin
+  select * into g from gigs where id = new.gig_id;
+  insert into notifications (user_id, gig_id, kind, title, body)
+  values (new.user_id, g.id, 'assigned', 'You''re booked: ' || g.client,
+          fmt_gig(g) || '. Reminders go out a week and 24 hours before.');
+  return new;
+end $$;
+drop trigger if exists after_assign on public.assignments;
+create trigger after_assign after insert on public.assignments
+  for each row execute function public.after_assign();
+
+create or replace function public.after_unassign() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare g gigs;
+begin
+  if current_setting('crew.swapping', true) = 'on' then return old; end if;
+  select * into g from gigs where id = old.gig_id;
+  if g.id is not null then
+    insert into notifications (user_id, gig_id, kind, title, body)
+    values (old.user_id, g.id, 'unassigned', 'Removed from ' || g.client, fmt_gig(g));
+  end if;
+  return old;
+end $$;
+drop trigger if exists after_unassign on public.assignments;
+create trigger after_unassign after delete on public.assignments
+  for each row execute function public.after_unassign();
+
+-- Swap request → notify admins and the person being asked.
+create or replace function public.on_swap_requested() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare g gigs; f text; t text;
+begin
+  select * into g from gigs where id = new.gig_id;
+  select full_name into f from profiles where id = new.from_user;
+  select full_name into t from profiles where id = new.to_user;
+  insert into notifications (user_id, gig_id, kind, title, body)
+  select id, g.id, 'swap_request', 'Swap request: ' || g.client, f || ' wants ' || t || ' to take their spot.'
+  from profiles where role = 'admin' and status = 'approved';
+  insert into notifications (user_id, gig_id, kind, title, body)
+  values (new.to_user, g.id, 'swap_request', 'Swap proposed: ' || g.client,
+          f || ' asked to swap this gig to you. Rutvik will confirm. ' || fmt_gig(g));
+  return new;
+end $$;
+drop trigger if exists swap_requested on public.swap_requests;
+create trigger swap_requested after insert on public.swap_requests
+  for each row execute function public.on_swap_requested();
+
+-- Crew: request a swap (only for your own booked gig, to someone not already on it).
+create or replace function public.request_swap(p_gig bigint, p_to uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not is_crew() then raise exception 'Not approved'; end if;
+  if not exists (select 1 from assignments where gig_id = p_gig and user_id = auth.uid()) then
+    raise exception 'You are not on this gig'; end if;
+  if exists (select 1 from assignments where gig_id = p_gig and user_id = p_to) then
+    raise exception 'They are already on this gig'; end if;
+  if not exists (select 1 from profiles where id = p_to and status = 'approved') then
+    raise exception 'Pick an active crew member'; end if;
+  if exists (select 1 from swap_requests where gig_id = p_gig and from_user = auth.uid() and status = 'pending') then
+    raise exception 'You already have a swap waiting on this gig'; end if;
+  insert into swap_requests (gig_id, from_user, to_user) values (p_gig, auth.uid(), p_to);
+end $$;
+
+create or replace function public.cancel_swap(p_id bigint) returns void
+language sql security definer set search_path = public as $$
+  update swap_requests set status = 'cancelled' where id = p_id and from_user = auth.uid() and status = 'pending';
+$$;
+
+-- Admin: approve or decline a swap.
+create or replace function public.decide_swap(p_id bigint, p_approve boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare s swap_requests; g gigs; t text;
+begin
+  if not is_admin() then raise exception 'Admins only'; end if;
+  select * into s from swap_requests where id = p_id and status = 'pending' for update;
+  if s.id is null then raise exception 'That swap is no longer pending'; end if;
+  select * into g from gigs where id = s.gig_id;
+  select full_name into t from profiles where id = s.to_user;
+  if p_approve then
+    perform set_config('crew.swapping', 'on', true);
+    delete from assignments where gig_id = s.gig_id and user_id = s.from_user;
+    insert into assignments (gig_id, user_id) values (s.gig_id, s.to_user) on conflict do nothing;
+    perform set_config('crew.swapping', 'off', true);
+    update swap_requests set status = 'approved' where id = s.id;
+    insert into notifications (user_id, gig_id, kind, title, body)
+    values (s.from_user, g.id, 'swap_done', 'Swap approved', t || ' is taking your spot at ' || g.client || '.');
+  else
+    update swap_requests set status = 'declined' where id = s.id;
+    insert into notifications (user_id, gig_id, kind, title, body)
+    values (s.from_user, g.id, 'swap_done', 'Swap declined', 'You''re still on ' || g.client || ' · ' || fmt_gig(g));
+  end if;
+end $$;
+
+-- Reminders: 7 days and 24 hours before setup time (New York time). Runs every 15 minutes.
+create or replace function public.send_reminders() returns void
+language plpgsql security definer set search_path = public as $$
+declare r record;
+begin
+  for r in
+    select a.gig_id, a.user_id, g.client, g.venue, g, k.kind
+    from assignments a
+    join gigs g on g.id = a.gig_id and g.status = 'open'
+    cross join (values ('week', interval '7 days'), ('day', interval '24 hours')) as k(kind, lead)
+    where ((g.gig_date + g.setup_time) at time zone 'America/New_York') - k.lead <= now()
+      and ((g.gig_date + g.setup_time) at time zone 'America/New_York') > now()
+      and not exists (select 1 from reminders_sent s where s.gig_id = a.gig_id and s.user_id = a.user_id and s.kind = k.kind)
+      -- skip the week reminder if we're already inside 24 hours
+      and not (k.kind = 'week' and ((g.gig_date + g.setup_time) at time zone 'America/New_York') - interval '24 hours' <= now())
+  loop
+    insert into reminders_sent values (r.gig_id, r.user_id, r.kind) on conflict do nothing;
+    insert into notifications (user_id, gig_id, kind, title, body)
+    values (r.user_id, r.gig_id, 'reminder',
+            case when r.kind = 'week' then
+                   case when (r.g).gig_date - (now() at time zone 'America/New_York')::date >= 6 then 'Next week: ' else 'Coming up: ' end
+                 when (r.g).gig_date = (now() at time zone 'America/New_York')::date then 'Today: '
+                 else 'Tomorrow: ' end || r.client,
+            fmt_gig(r.g) || ' · ' || r.venue);
+  end loop;
+end $$;
+
+do $$ begin
+  perform cron.unschedule('crew-reminders');
+exception when others then null; end $$;
+select cron.schedule('crew-reminders', '*/15 * * * *', 'select public.send_reminders()');
+
+-- Every notification row → phone push (through the send-push Edge Function).
+create or replace function public.push_notification() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare url text; secret text;
+begin
+  select value into url from app_settings where key = 'push_url';
+  select value into secret from app_settings where key = 'push_secret';
+  if url is null or secret is null then return new; end if;
+  if not exists (select 1 from push_subscriptions where user_id = new.user_id) then return new; end if;
+  perform net.http_post(
+    url := url,
+    headers := jsonb_build_object('Content-Type','application/json','x-push-secret', secret),
+    body := jsonb_build_object('user_id', new.user_id, 'title', new.title, 'body', new.body,
+                               'tag', coalesce(new.gig_id::text, new.id::text),
+                               'url', case when new.kind in ('signup','swap_request') and exists (select 1 from profiles where id = new.user_id and role = 'admin') then 'admin.html' else './' end)
+  );
+  return new;
+end $$;
+drop trigger if exists push_notification on public.notifications;
+create trigger push_notification after insert on public.notifications
+  for each row execute function public.push_notification();
+
+-- Internal functions are not callable from the app.
+revoke execute on function public.send_reminders() from public, anon, authenticated;
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
+revoke execute on function public.push_notification() from public, anon, authenticated;
+
+-- ───────────── Row level security ─────────────
+alter table public.profiles enable row level security;
+alter table public.gigs enable row level security;
+alter table public.availability enable row level security;
+alter table public.assignments enable row level security;
+alter table public.swap_requests enable row level security;
+alter table public.notifications enable row level security;
+alter table public.push_subscriptions enable row level security;
+alter table public.reminders_sent enable row level security;
+
+do $$ declare t text; p record; begin
+  for p in select policyname, tablename from pg_policies where schemaname = 'public' loop
+    execute format('drop policy %I on public.%I', p.policyname, p.tablename);
+  end loop;
+end $$;
+
+-- profiles: see yourself; approved crew see each other (names for crewmates and swaps); admin sees and edits all.
+create policy "profiles read" on public.profiles for select using (id = auth.uid() or is_crew());
+create policy "profiles self update" on public.profiles for update using (id = auth.uid()) with check (id = auth.uid());
+create policy "profiles admin" on public.profiles for all using (is_admin()) with check (is_admin());
+
+-- gigs: approved crew read; admin writes.
+create policy "gigs read" on public.gigs for select using (is_crew());
+create policy "gigs admin" on public.gigs for all using (is_admin()) with check (is_admin());
+
+-- availability: crew add/remove their own; crew see their own; admin sees all.
+create policy "avail read" on public.availability for select using (user_id = auth.uid() or is_admin());
+create policy "avail add" on public.availability for insert with check (user_id = auth.uid() and is_crew());
+create policy "avail remove" on public.availability for delete using (user_id = auth.uid() or is_admin());
+
+-- assignments: approved crew read (to see who they're working with); admin writes.
+create policy "assign read" on public.assignments for select using (is_crew());
+create policy "assign admin" on public.assignments for all using (is_admin()) with check (is_admin());
+
+-- swaps: involved people and admin read; creation goes through request_swap().
+create policy "swap read" on public.swap_requests for select using (from_user = auth.uid() or to_user = auth.uid() or is_admin());
+
+-- notifications: your own.
+create policy "notif read" on public.notifications for select using (user_id = auth.uid());
+create policy "notif mark read" on public.notifications for update using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- push subscriptions: your own.
+create policy "push own" on public.push_subscriptions for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Table access for signed-in users (row level security above decides which rows).
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on public.profiles, public.gigs, public.availability, public.assignments,
+  public.swap_requests, public.notifications, public.push_subscriptions to authenticated;
+revoke all on public.app_settings, public.reminders_sent from anon, authenticated;
+grant execute on function public.request_swap(bigint, uuid), public.cancel_swap(bigint), public.decide_swap(bigint, boolean),
+  public.is_admin(), public.is_crew() to authenticated;
+
+-- Live updates in the app and dashboard.
+do $$ begin
+  alter publication supabase_realtime add table public.gigs, public.availability, public.assignments, public.swap_requests, public.notifications, public.profiles;
+exception when others then null; end $$;

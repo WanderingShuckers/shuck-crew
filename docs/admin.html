@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shuck Crew · Backend</title>
+<meta name="theme-color" content="#21374a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+<style>
+header.bar{background:var(--ink);color:var(--bg);padding:22px 20px}
+header.bar .in{max-width:1280px;margin:0 auto;display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;justify-content:space-between}
+header.bar h1{font-size:36px}
+.wrap{max-width:1280px;margin:0 auto;padding:24px 20px 60px;display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.side{flex:1 1 380px;display:flex;flex-direction:column;gap:20px}
+.main{flex:999 1 560px;display:flex;flex-direction:column;gap:14px}
+section.box{background:#fff;border:1px solid var(--line);border-radius:22px;padding:20px;display:flex;flex-direction:column;gap:12px}
+section.box.alert{background:var(--ok);border-color:var(--y)}
+.box h2{font-size:24px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:12px}
+.span{grid-column:1/-1}
+.gig{background:#fff;border:1px solid var(--line);border-radius:22px;padding:18px;display:flex;flex-direction:column;gap:12px}
+.gig.full{border-color:var(--ink)}
+.gig.cancel{opacity:.6}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px}
+.pane{background:var(--bg);border-radius:16px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.pane.dk{background:var(--ink);color:var(--bg)}
+.pane .lbl{font-size:12px;font-weight:700;color:var(--mute)}
+.pane.dk .lbl{color:var(--y)}
+.chip.av{display:flex;gap:8px;align-items:center;touch-action:pan-y;transition:transform .15s}
+.chip.av span{color:var(--sea);font-weight:700}
+.chip.cr{background:var(--ink2);color:var(--bg);border:0}
+.dots{display:flex;gap:4px}
+.dots i{width:14px;height:14px;border-radius:50%;border:2px solid var(--ink);display:block}
+.dots i.on{background:var(--ink)}
+.tabs2{display:flex;gap:6px;flex-wrap:wrap}
+.tabs2 button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:8px 14px;font-weight:700;min-height:44px;color:var(--ink)}
+.tabs2 button[aria-pressed=true]{background:var(--ink);color:var(--y);border-color:var(--ink)}
+.person{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-top:10px}
+.login{max-width:420px;margin:60px auto;padding:0 20px;display:flex;flex-direction:column;gap:12px}
+</style>
+</head>
+<body>
+<div id="root"><div class="login"><h1>Loading…</h1></div></div>
+<script src="vendor/supabase.js"></script>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="admin.js"></script>
+</body>
+</html>

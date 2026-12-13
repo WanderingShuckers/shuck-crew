@@ -1,0 +1,277 @@
+// Crew app: sign up / sign in, New gigs, Your gigs, Alerts, swaps, notifications.
+const S = { session: null, me: null, tab: "new", authMode: "signup", gigs: [], assigns: [], avail: new Set(), swaps: [], people: [], notes: [], swapFor: null, pushOn: false, busy: false };
+const root = $("#root");
+let channel;
+
+const LS_TAB = "crew_tab";
+try { S.tab = localStorage.getItem(LS_TAB) || "new"; } catch {}
+
+registerSW();
+init();
+
+async function init() {
+  const { data } = await sb.auth.getSession();
+  S.session = data.session;
+  sb.auth.onAuthStateChange((_e, session) => {
+    const changed = (session && session.user.id) !== (S.session && S.session.user.id);
+    S.session = session;
+    if (changed) boot();
+  });
+  boot();
+}
+
+async function boot() {
+  if (channel) { sb.removeChannel(channel); channel = null; }
+  if (!S.session) return renderAuth();
+  const { data: me } = await sb.from("profiles").select("*").eq("id", S.session.user.id).single();
+  S.me = me;
+  if (!me) return renderAuth("We couldn't find your crew profile. Try signing up again.");
+  if (me.status === "pending") return renderPending();
+  if (me.status === "inactive") return renderInactive();
+  S.pushOn = await pushIsOn();
+  await load();
+  render();
+  channel = sb.channel("crew")
+    .on("postgres_changes", { event: "*", schema: "public", table: "gigs" }, reload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "assignments" }, reload)
+    .on("postgres_changes", { event: "*", schema: "public", table: "swap_requests" }, reload)
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${me.id}` }, (p) => { toast(p.new.title, p.new.body); reload(); })
+    .on("postgres_changes", { event: "UPDATE", schema: "public", table: "profiles", filter: `id=eq.${me.id}` }, boot)
+    .subscribe();
+}
+
+let reloadT;
+function reload() { clearTimeout(reloadT); reloadT = setTimeout(async () => { await load(); render(); }, 250); }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.me && S.me.status === "approved") reload(); });
+
+async function load() {
+  const uid = S.me.id;
+  const [g, a, v, s, p, n] = await Promise.all([
+    sb.from("gigs").select("*").eq("status", "open").gte("gig_date", todayISO()).order("gig_date").order("setup_time"),
+    sb.from("assignments").select("gig_id,user_id"),
+    sb.from("availability").select("gig_id").eq("user_id", uid),
+    sb.from("swap_requests").select("*").eq("status", "pending"),
+    sb.from("profiles").select("id,full_name,status,role").eq("status", "approved").order("full_name"),
+    sb.from("notifications").select("*").eq("user_id", uid).order("created_at", { ascending: false }).limit(60),
+  ]);
+  S.gigs = g.data || [];
+  S.assigns = a.data || [];
+  S.avail = new Set((v.data || []).map((x) => x.gig_id));
+  S.swaps = s.data || [];
+  S.people = p.data || [];
+  S.notes = n.data || [];
+}
+
+const nameOf = (id) => (S.people.find((p) => p.id === id) || {}).full_name || "Crew member";
+const crewOn = (gid) => S.assigns.filter((a) => a.gig_id === gid).map((a) => a.user_id);
+
+// ───────── Screens ─────────
+function renderAuth(msg) {
+  const up = S.authMode === "signup";
+  root.innerHTML = `<form class="hero" id="authForm" novalidate>
+    <h1>${up ? "Join the<br>shucking crew" : "Welcome<br>back"}</h1>
+    <p style="color:var(--soft);margin:0 0 6px">${up ? "Sign up once. After that, one tap tells Rutvik you're free for a gig." : "Sign in to see new gigs and your bookings."}</p>
+    ${up ? `<label>Full name<input name="full_name" autocomplete="name" required></label>
+    <label>Mobile<input name="phone" type="tel" autocomplete="tel" required></label>` : ""}
+    <label>Email<input name="email" type="email" autocomplete="email" required></label>
+    <label>Password<input name="password" type="password" autocomplete="${up ? "new-password" : "current-password"}" minlength="8" required></label>
+    <div class="err" id="authErr">${esc(msg || "")}</div>
+    <div style="flex:1"></div>
+    <button class="btn y full" type="submit">${up ? "Join the crew" : "Sign in"}</button>
+    <div class="row" style="justify-content:center">
+      <button type="button" class="linkbtn" id="swapMode">${up ? "Already on the crew? Sign in" : "New here? Sign up"}</button>
+      ${up ? "" : `<button type="button" class="linkbtn" id="forgot">Forgot password</button>`}
+    </div>
+  </form>`;
+  $("#swapMode").onclick = () => { S.authMode = up ? "signin" : "signup"; renderAuth(); };
+  if (!up) $("#forgot").onclick = async () => {
+    const email = $("[name=email]").value.trim();
+    if (!email) return ($("#authErr").textContent = "Type your email above first.");
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    $("#authErr").textContent = error ? error.message : "Check your email for a reset link.";
+  };
+  $("#authForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const err = $("#authErr");
+    if (up && (!f.full_name.trim() || !f.phone.trim())) return (err.textContent = "Add your name and mobile.");
+    if (!f.email || (f.password || "").length < 8) return (err.textContent = "Use your email and a password of at least 8 characters.");
+    e.target.querySelector("[type=submit]").disabled = true;
+    const res = up
+      ? await sb.auth.signUp({ email: f.email.trim(), password: f.password, options: { data: { full_name: f.full_name.trim(), phone: f.phone.trim() } } })
+      : await sb.auth.signInWithPassword({ email: f.email.trim(), password: f.password });
+    e.target.querySelector("[type=submit]").disabled = false;
+    if (res.error) return (err.textContent = res.error.message);
+    if (up && !res.data.session) err.textContent = "Check your email to confirm your address, then sign in.";
+  };
+}
+
+function renderPending() {
+  root.innerHTML = `<div class="hero"><h1>You're on<br>the list</h1>
+    <p style="color:var(--soft)">Thanks, ${esc(S.me.full_name.split(" ")[0] || "friend")}. Rutvik will approve your account, then gigs will show up here. This page updates by itself.</p>
+    <div style="flex:1"></div><button class="btn ghost-l full" id="out">Sign out</button></div>`;
+  $("#out").onclick = () => sb.auth.signOut();
+  channel = sb.channel("pending").on("postgres_changes", { event: "UPDATE", schema: "public", table: "profiles", filter: `id=eq.${S.me.id}` }, boot).subscribe();
+}
+
+function renderInactive() {
+  root.innerHTML = `<div class="hero"><h1>Account paused</h1><p style="color:var(--soft)">Your crew account isn't active right now. Reach out to Rutvik if that's a mistake.</p><div style="flex:1"></div><button class="btn ghost-l full" id="out">Sign out</button></div>`;
+  $("#out").onclick = () => sb.auth.signOut();
+}
+
+function render() {
+  const uid = S.me.id;
+  const mine = S.gigs.filter((g) => crewOn(g.id).includes(uid));
+  const open = S.gigs.filter((g) => !crewOn(g.id).includes(uid) && crewOn(g.id).length < g.shuckers_needed);
+  const unread = S.notes.filter((n) => !n.read).length;
+  const titles = { new: "New gigs", mine: "Your gigs", alerts: "Alerts" };
+  let body = "";
+  if (S.tab === "new") body = open.length ? open.map(newCard).join("") : `<div class="empty">No open gigs right now. You'll get a notification when one is posted.</div>`;
+  if (S.tab === "mine") body = mine.length ? mine.map(mineCard).join("") : `<div class="empty">Nothing booked yet. Gigs you're assigned to show up here.</div>`;
+  if (S.tab === "alerts") body = S.notes.length ? S.notes.map(noteCard).join("") : `<div class="empty">No alerts yet.</div>`;
+  root.innerHTML = `
+    <header class="top"><div><div class="muted" style="font-size:13px">Hey ${esc(S.me.full_name.split(" ")[0])}</div><h1>${titles[S.tab]}</h1></div>
+      <div class="row"><span class="pill" style="background:var(--ink);color:var(--y);border:0">${mine.length} booked</span>
+      <button class="iconbtn" id="menu" aria-label="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></button></div></header>
+    ${pushBanner()}
+    <main class="list">${body}</main>
+    <nav class="tabs">${["new", "mine", "alerts"].map((k) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ""}>${titles[k]}${k === "alerts" && unread ? `<span class="dot">${unread}</span>` : ""}</button>`).join("")}</nav>`;
+  root.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; try { localStorage.setItem(LS_TAB, S.tab); } catch {} S.swapFor = null; render(); scrollTo(0, 0); if (S.tab === "alerts") markRead(); }));
+  root.querySelectorAll("[data-avail]").forEach((b) => (b.onclick = () => toggleAvail(+b.dataset.avail)));
+  root.querySelectorAll("[data-swap]").forEach((b) => (b.onclick = () => { S.swapFor = +b.dataset.swap; render(); }));
+  root.querySelectorAll("[data-swapcancel]").forEach((b) => (b.onclick = () => cancelSwap(+b.dataset.swapcancel)));
+  root.querySelectorAll("[data-closepick]").forEach((b) => (b.onclick = () => { S.swapFor = null; render(); }));
+  root.querySelectorAll("[data-pick]").forEach((b) => (b.onclick = () => requestSwap(S.swapFor, b.dataset.pick, b.dataset.name)));
+  root.querySelectorAll("[data-ics]").forEach((b) => (b.onclick = () => downloadIcs(S.gigs.find((g) => g.id === +b.dataset.ics))));
+  $("#menu").onclick = openSettings;
+  const pb = $("#pushOn"); if (pb) pb.onclick = turnOnPush;
+  if (S.tab === "alerts" && unread) markRead();
+}
+
+function pushBanner() {
+  if (S.pushOn) return "";
+  if (isIOS() && !isStandalone()) return `<div class="banner"><b>Get gig alerts on your iPhone</b><span>Tap the Share button in Safari, then <b>Add to Home Screen</b>. Open Shuck Crew from your Home Screen and turn on notifications.</span></div>`;
+  if (!pushSupported()) return "";
+  if (Notification.permission === "denied") return `<div class="banner"><b>Notifications are blocked</b><span>Turn them on for this app in your phone's settings so you don't miss gigs.</span></div>`;
+  return `<div class="banner"><b>Don't miss a gig</b><span>Turn on notifications for new gigs and reminders.</span><button class="btn sm" id="pushOn">Turn on notifications</button></div>`;
+}
+
+function timesBlock(g) {
+  return `<div class="times"><div><small>Setup</small><b>${t12(g.setup_time)}</b></div><div><small>Service</small><b>${t12(g.service_start)}</b></div><div><small>Ends</small><b>${t12(g.service_end)}</b></div></div>`;
+}
+function facts(g) {
+  const bits = [g.oysters ? `${g.oysters} oysters` : "", `${g.shuckers_needed} ${g.shuckers_needed === 1 ? "shucker" : "shuckers"}`, g.pay ? `Pay: ${g.pay}` : ""].filter(Boolean);
+  return `<div style="font-size:14px">${esc(bits.join(" · "))}</div>${g.details ? `<div style="font-size:14px;white-space:pre-line">${esc(g.details)}</div>` : ""}`;
+}
+
+function newCard(g) {
+  const crew = crewOn(g.id), left = g.shuckers_needed - crew.length, on = S.avail.has(g.id);
+  return `<article class="card">
+    <div class="row between" style="align-items:flex-start"><div><div class="kick">${day(g.gig_date)}</div><div class="title">${esc(g.client)}</div></div><span class="pill">${left} ${left === 1 ? "spot" : "spots"} left</span></div>
+    <a class="muted" style="font-size:14px" href="${mapsUrl(g.venue)}" target="_blank" rel="noopener">${esc(g.venue)}</a>
+    ${timesBlock(g)}${facts(g)}
+    <div class="muted" style="font-size:14px">Crew so far: <b style="color:var(--ink)">${crew.length ? esc(crew.map(nameOf).join(", ")) : "no one assigned yet"}</b></div>
+    ${on ? `<button class="btn sea full" data-avail="${g.id}">You're on the list · tap to undo</button>` : `<button class="btn full" data-avail="${g.id}">I'm available</button>`}
+  </article>`;
+}
+
+function mineCard(g) {
+  const uid = S.me.id, mates = crewOn(g.id).filter((id) => id !== uid).map(nameOf);
+  const sw = S.swaps.find((s) => s.gig_id === g.id && s.from_user === uid);
+  const options = S.people.filter((p) => p.role === "crew" && !crewOn(g.id).includes(p.id));
+  let swapUI = "";
+  if (sw) swapUI = `<div style="background:var(--ink2);border-radius:12px;padding:10px 12px;font-size:14px">Swap with ${esc(nameOf(sw.to_user))} is waiting for Rutvik's OK. <button class="linkbtn" style="padding:0;color:var(--y)" data-swapcancel="${sw.id}">Cancel request</button></div>`;
+  else if (S.swapFor === g.id) swapUI = `<div style="display:flex;flex-direction:column;gap:8px"><div style="font-size:14px;color:var(--soft)">Who can take your spot? Rutvik approves every swap.</div>
+      <div class="row">${options.length ? options.map((p) => `<button class="btn y sm" data-pick="${p.id}" data-name="${esc(p.full_name)}">${esc(p.full_name)}</button>`).join("") : `<span style="color:var(--soft)">No one else is on the crew list yet.</span>`}</div>
+      <button class="linkbtn" style="align-self:flex-start;color:var(--y)" data-closepick>Never mind</button></div>`;
+  else swapUI = `<button class="btn ghost-l full" data-swap="${g.id}">Request a swap</button>`;
+  return `<article class="card dark">
+    <div><div class="kick">${day(g.gig_date)} · setup ${t12(g.setup_time)}</div><div class="title">${esc(g.client)}</div></div>
+    <a href="${mapsUrl(g.venue)}" target="_blank" rel="noopener" style="font-size:14px">${esc(g.venue)}</a>
+    ${timesBlock(g)}${facts(g)}
+    ${g.onsite_contact ? `<div style="font-size:14px">On-site contact: ${esc(g.onsite_contact)}</div>` : ""}
+    <div style="font-size:14px">Working with: <b style="color:var(--y)">${mates.length ? esc(mates.join(", ")) : "just you"}</b></div>
+    <div style="font-size:12px;color:var(--soft)">Reminders: 1 week out and 24 hours before</div>
+    <div class="row"><a class="btn sm y" style="text-decoration:none" href="${mapsUrl(g.venue)}" target="_blank" rel="noopener">Directions</a><button class="btn sm ghost-l" data-ics="${g.id}">Add to calendar</button></div>
+    ${swapUI}
+  </article>`;
+}
+
+function noteCard(n) {
+  return `<article class="card" style="gap:2px;${n.read ? "" : "border-color:var(--y);background:var(--ok)"}"><div class="row between"><b style="font-size:15px">${esc(n.title)}</b><span class="muted" style="font-size:12px">${ago(n.created_at)}</span></div><div class="muted" style="font-size:14px">${esc(n.body)}</div></article>`;
+}
+
+// ───────── Actions ─────────
+async function toggleAvail(gid) {
+  if (S.busy) return; S.busy = true;
+  const on = S.avail.has(gid);
+  on ? S.avail.delete(gid) : S.avail.add(gid); render();
+  const { error } = on
+    ? await sb.from("availability").delete().eq("gig_id", gid).eq("user_id", S.me.id)
+    : await sb.from("availability").insert({ gig_id: gid, user_id: S.me.id });
+  S.busy = false;
+  if (error) { on ? S.avail.add(gid) : S.avail.delete(gid); render(); return toast("Didn't save", error.message); }
+  toast(on ? "Taken off the list" : "Rutvik can see you're free", on ? "" : "You'll get a notification if you're booked.");
+}
+
+async function requestSwap(gid, to, name) {
+  const { error } = await sb.rpc("request_swap", { p_gig: gid, p_to: to });
+  if (error) return toast("Swap not sent", error.message);
+  S.swapFor = null; toast("Swap requested", `${name} and Rutvik have been notified.`); reload();
+}
+async function cancelSwap(id) {
+  const { error } = await sb.rpc("cancel_swap", { p_id: id });
+  if (error) return toast("Couldn't cancel", error.message);
+  reload();
+}
+async function markRead() {
+  const ids = S.notes.filter((n) => !n.read).map((n) => n.id);
+  if (!ids.length) return;
+  await sb.from("notifications").update({ read: true }).in("id", ids);
+  setTimeout(() => { S.notes.forEach((n) => (n.read = true)); if (S.tab !== "alerts") render(); }, 1500);
+}
+async function turnOnPush() {
+  try { await enablePush(S.me.id); S.pushOn = true; render(); toast("Notifications on", "You'll hear about new gigs and reminders."); }
+  catch (e) { toast("Notifications not on", e.message); }
+}
+
+function downloadIcs(g) {
+  const dt = (d, t) => d.replace(/-/g, "") + "T" + t.slice(0, 5).replace(":", "") + "00";
+  const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Wandering Shuckers//Crew//EN", "BEGIN:VEVENT",
+    `UID:gig-${g.id}@shuck-crew`, `DTSTART;TZID=America/New_York:${dt(g.gig_date, g.setup_time)}`, `DTEND;TZID=America/New_York:${dt(g.gig_date, g.service_end)}`,
+    `SUMMARY:Shucking: ${g.client}`, `LOCATION:${g.venue.replace(/[,;]/g, "\\$&")}`,
+    `DESCRIPTION:Setup ${t12(g.setup_time)}\\, service ${t12(g.service_start)}-${t12(g.service_end)}. ${(g.details || "").replace(/\n/g, "\\n").replace(/[,;]/g, "\\$&")}`,
+    "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
+  a.download = `shuck-${g.gig_date}.ics`; a.click();
+}
+
+function openSettings() {
+  const el = document.createElement("div");
+  el.className = "sheet";
+  el.innerHTML = `<form class="in" role="dialog" aria-label="Your profile">
+    <h2 style="font-size:26px">Your profile</h2>
+    <label>Full name<input name="full_name" value="${esc(S.me.full_name)}" required></label>
+    <label>Mobile<input name="phone" type="tel" value="${esc(S.me.phone)}"></label>
+    <div class="muted" style="font-size:14px">Signed in as ${esc(S.me.email)}</div>
+    <div class="muted" style="font-size:14px">Notifications: <b style="color:var(--ink)">${S.pushOn ? "on for this phone" : "off"}</b></div>
+    ${S.pushOn ? "" : `<button type="button" class="btn sea" id="sPush">Turn on notifications</button>`}
+    <button class="btn y" type="submit">Save</button>
+    ${S.me.role === "admin" ? `<a class="btn ghost" style="text-align:center;text-decoration:none" href="admin.html">Open the backend</a>` : ""}
+    <div class="row between"><button type="button" class="btn ghost" id="sOut">Sign out</button><button type="button" class="btn ghost" id="sClose">Close</button></div>
+  </form>`;
+  document.body.append(el);
+  const close = () => el.remove();
+  el.onclick = (e) => { if (e.target === el) close(); };
+  $("#sClose", el).onclick = close;
+  $("#sOut", el).onclick = () => { close(); sb.auth.signOut(); };
+  const sp = $("#sPush", el); if (sp) sp.onclick = async () => { close(); await turnOnPush(); };
+  el.querySelector("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const { error } = await sb.from("profiles").update({ full_name: f.full_name.trim(), phone: f.phone.trim() }).eq("id", S.me.id);
+    if (error) return toast("Didn't save", error.message);
+    S.me.full_name = f.full_name.trim(); S.me.phone = f.phone.trim(); close(); render(); toast("Saved", "");
+  };
+}
