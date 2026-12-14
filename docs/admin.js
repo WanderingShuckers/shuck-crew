@@ -1,5 +1,5 @@
 // Admin dashboard: post/edit gigs, assign crew, approve swaps and sign-ups.
-const A = { session: null, me: null, rates: {}, pay: [], credits: [], reports: [], gigs: [], avail: [], assigns: [], swaps: [], people: [], view: "upcoming", editing: null, pushOn: false };
+const A = { session: null, me: null, rates: {}, pay: [], credits: [], reports: [], gigs: [], avail: [], assigns: [], swaps: [], people: [], view: "upcoming", editing: null, openGig: null, pastQ: "", notes: {}, pushOn: false };
 const root = $("#root");
 let channel;
 const blank = { client: "", venue: "", gig_date: "", setup_time: "", service_start: "", service_end: "", oysters: "", shuckers_needed: 1, pay: "", onsite_contact: "", details: "" };
@@ -33,7 +33,7 @@ let rt; function reload() { clearTimeout(rt); rt = setTimeout(async () => { awai
 document.addEventListener("visibilitychange", () => { if (!document.hidden && A.me) reload(); });
 
 async function load() {
-  const [g, v, a, s, p, r, rt, py, cr] = await Promise.all([
+  const [g, v, a, s, p, r, rt, py, cr, gn] = await Promise.all([
     sb.from("gigs").select("*").order("gig_date").order("setup_time"),
     sb.from("availability").select("gig_id,user_id,created_at").order("created_at"),
     sb.from("assignments").select("gig_id,user_id,checked_in_at"),
@@ -43,7 +43,9 @@ async function load() {
     sb.from("crew_rates").select("*"),
     sb.from("crew_pay").select("*"),
     sb.from("crew_credits").select("*").order("created_at"),
+    sb.from("gig_notes").select("*"),
   ]);
+  A.notes = Object.fromEntries((gn.data || []).map((x) => [x.gig_id, x.note]));
   A.credits = cr.data || [];
   A.rates = Object.fromEntries((rt.data || []).map((x) => [x.user_id, +x.rate]));
   A.pay = py.data || [];
@@ -104,7 +106,7 @@ function render() {
     </div>
     <div class="main">
       <div class="row between"><div class="tabs2">${[["upcoming", "Upcoming"], ["past", "Past"], ["cancelled", "Cancelled"], ["pay", "Pay"]].map(([k, l]) => `<button aria-pressed="${A.view === k}" data-view="${k}">${l}</button>`).join("")}</div><b>${openSpots} open ${openSpots === 1 ? "spot" : "spots"} to fill</b></div>
-      ${A.view === "pay" ? payView() : list.length ? list.map(gigCard).join("") : `<div class="empty">No ${A.view} gigs.</div>`}
+      ${A.view === "pay" ? payView() : A.view === "past" ? (A.openGig ? pastDetail(A.gigs.find((g) => g.id === A.openGig)) : pastList(list)) : list.length ? list.map(gigCard).join("") : `<div class="empty">No ${A.view} gigs.</div>`}
     </div>
   </div>`;
   bind();
@@ -171,6 +173,47 @@ function payCsv() {
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = `shuck-crew-pay-${todayISO()}.csv`; a.click();
 }
 
+// ───────── Past gigs: a list, and a detail page per gig ─────────
+const stars = (n) => `<span class="stars-s">${"★".repeat(Math.round(n))}${"☆".repeat(5 - Math.round(n))}</span>`;
+function gigStats(g) {
+  const crew = crewOn(g.id), rs = A.reports.filter((r) => r.gig_id === g.id);
+  const avg = rs.length ? rs.reduce((n, r) => n + r.rating, 0) / rs.length : null;
+  const oy = rs.reduce((n, r) => n + (r.oysters || 0), 0);
+  const pay = crew.reduce((n, id) => n + (payFor(g.id, id) || 0), 0);
+  const unpaid = crew.filter((id) => !(payRow(g.id, id) || {}).paid_at).length;
+  return { crew, rs, avg, oy, pay, unpaid };
+}
+function pastList(list) {
+  const q = A.pastQ.trim().toLowerCase();
+  const shown = q ? list.filter((g) => [g.client, g.venue, g.details, ...crewOn(g.id).map(nm)].join(" ").toLowerCase().includes(q)) : list;
+  return `<input class="search" id="pastQ" type="search" placeholder="Search past gigs by client, venue or shucker" value="${esc(A.pastQ)}">
+    ${shown.length ? `<section class="gig" style="padding:6px 0">${shown.map((g) => { const s = gigStats(g); return `<button class="prow" data-open="${g.id}">
+      <div class="pd"><b>${esc(day(g.gig_date))}</b><small>${g.gig_date.slice(0, 4)}</small></div>
+      <div class="pm"><b>${esc(g.client)}</b><small>${esc(g.venue)}</small><small>${s.crew.length ? esc(s.crew.map(nm).join(", ")) : "No crew assigned"}</small></div>
+      <div class="pr">${s.avg != null ? stars(s.avg) : `<small class="muted">No recap</small>`}${s.rs.some((r) => r.note) ? `<small>💬 ${s.rs.filter((r) => r.note).length}</small>` : ""}${s.unpaid && s.pay ? `<small class="owe">${money(s.pay)} unpaid</small>` : ""}</div>
+    </button>`; }).join("")}</section>` : `<div class="empty">${q ? "No past gigs match that search." : "No past gigs yet."}</div>`}`;
+}
+function pastDetail(g) {
+  if (!g) { A.openGig = null; return ""; }
+  const s = gigStats(g);
+  const row = (id) => { const a = A.assigns.find((x) => x.gig_id === g.id && x.user_id === id) || {}; const r = s.rs.find((x) => x.user_id === id); const pr = payRow(g.id, id) || {};
+    return `<div class="crewrow">
+      <div class="who">${person(id).avatar_url ? `<img src="${esc(person(id).avatar_url)}" alt="">` : `<span class="ini">${esc((nm(id) || "?")[0])}</span>`}<div><b>${esc(nm(id))}</b><small>${a.checked_in_at ? `Checked in ${new Date(a.checked_in_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "No check-in"}</small></div></div>
+      <div class="rec">${r ? `${stars(r.rating)}${r.oysters != null ? ` · ${r.oysters.toLocaleString()} oysters` : ""}${r.note ? `<p>“${esc(r.note)}”</p>` : ""}` : `<small class="muted">No recap sent</small>`}</div>
+      <div class="pp"><label class="rate">$<input type="number" min="0" step="1" inputmode="decimal" value="${payFor(g.id, id) ?? ""}" placeholder="—" data-pay="${g.id}:${id}" aria-label="Pay for ${esc(nm(id))}"></label>${pr.paid_at ? `<small class="ok">Paid ${new Date(pr.paid_at).toLocaleDateString([], { month: "short", day: "numeric" })}</small>` : `<button class="btn ghost sm" data-paid="${g.id}:${id}">Mark paid</button>`}</div>
+    </div>`; };
+  return `<button class="btn ghost sm" id="back" style="align-self:flex-start">← All past gigs</button>
+  <article class="gig">
+    <div><div class="kick">${day(g.gig_date)}, ${g.gig_date.slice(0, 4)} · setup ${t12(g.setup_time)} · service ${t12(g.service_start)}–${t12(g.service_end)}</div><div class="title" style="font-size:24px">${esc(g.client)}</div>
+    <a href="${mapsUrl(g.venue)}" target="_blank" rel="noopener" class="muted" style="font-size:14px">${esc(g.venue)}</a></div>
+    <div class="kpis"><div><b>${s.crew.length}/${g.shuckers_needed}</b><small>Crew</small></div><div><b>${g.oysters ?? "—"}</b><small>Oysters booked</small></div><div><b>${s.oy ? s.oy.toLocaleString() : "—"}</b><small>Shucked (reported)</small></div><div><b>${s.avg != null ? s.avg.toFixed(1) + " ★" : "—"}</b><small>Crew rating</small></div><div><b>${money(s.pay)}</b><small>Crew pay${s.unpaid && s.pay ? ` · ${s.unpaid} unpaid` : ""}</small></div></div>
+    ${g.details ? `<div class="pane"><div class="lbl">Event details</div><div style="white-space:pre-line;font-size:14px">${esc(g.details)}</div></div>` : ""}
+    ${g.onsite_contact ? `<div style="font-size:14px"><b>On-site contact:</b> ${esc(g.onsite_contact)}</div>` : ""}
+    <div class="pane"><div class="lbl">Crew, check-ins, recaps and pay</div>${s.crew.length ? s.crew.map(row).join("") : `<span class="muted">Nobody was assigned.</span>`}</div>
+    <div class="pane"><div class="lbl">Your private notes (only you see these)</div><textarea id="gnote" placeholder="Client feedback, rebook?, venue tips, what to change next time…">${esc(A.notes[g.id] || "")}</textarea><div class="row"><button class="btn sm" id="saveNote">Save note</button></div></div>
+  </article>`;
+}
+
 function reportsBlock(g) {
   const rs = (A.reports || []).filter((r) => r.gig_id === g.id);
   if (!rs.length) return "";
@@ -210,7 +253,7 @@ function gigCard(g) {
 function bind() {
   $("#out").onclick = () => sb.auth.signOut();
   const pb = $("#push"); if (pb) pb.onclick = async () => { try { await enablePush(A.me.id); A.pushOn = true; render(); toast("Notifications on", "You'll hear about sign-ups and swap requests."); } catch (e) { toast("Notifications not on", e.message); } };
-  root.querySelectorAll("[data-view]").forEach((b) => (b.onclick = () => { A.view = b.dataset.view; render(); }));
+  root.querySelectorAll("[data-view]").forEach((b) => (b.onclick = () => { A.view = b.dataset.view; A.openGig = null; render(); }));
   const gf = $("#gf");
   gf.oninput = () => { if (!A.editing) { draft = Object.fromEntries(new FormData(gf)); try { localStorage.setItem("crew_admin_draft", JSON.stringify(draft)); } catch {} } };
   gf.onsubmit = saveGig;
@@ -229,6 +272,10 @@ function bind() {
   root.querySelectorAll("[data-cdel]").forEach((b) => (b.onclick = () => confirmBtn(b, "Remove?", () => sb.from("crew_credits").delete().eq("id", +b.dataset.cdel))));
   const cf = $("#cf"); if (cf) cf.onsubmit = (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(cf)); if (!f.user_id || f.amount === "") return toast("Pick a person and amount", ""); act(sb.from("crew_credits").insert({ user_id: f.user_id, amount: Math.max(0, +f.amount), note: f.note.trim() }), "Commission added"); };
   const csv = $("#csv"); if (csv) csv.onclick = payCsv;
+  root.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => { A.openGig = +b.dataset.open; render(); scrollTo(0, 0); }));
+  const back = $("#back"); if (back) back.onclick = () => { A.openGig = null; render(); };
+  const pq = $("#pastQ"); if (pq) pq.oninput = () => { A.pastQ = pq.value; const pos = pq.selectionStart; render(); const n = $("#pastQ"); n.focus(); n.setSelectionRange(pos, pos); };
+  const sn = $("#saveNote"); if (sn) sn.onclick = () => { const v = $("#gnote").value.trim(); A.notes[A.openGig] = v; act(sb.from("gig_notes").upsert({ gig_id: A.openGig, note: v, updated_at: new Date().toISOString() }), "Note saved"); };
   root.querySelectorAll("[data-swapok]").forEach((b) => (b.onclick = () => act(sb.rpc("decide_swap", { p_id: +b.dataset.swapok, p_approve: true }), "Swap approved")));
   root.querySelectorAll("[data-swapno]").forEach((b) => (b.onclick = () => act(sb.rpc("decide_swap", { p_id: +b.dataset.swapno, p_approve: false }), "Swap declined")));
   root.querySelectorAll("[data-approve]").forEach((b) => (b.onclick = () => act(sb.from("profiles").update({ status: "approved" }).eq("id", b.dataset.approve), "Approved")));

@@ -8,7 +8,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="styles.css?v=20261214c">
+<link rel="stylesheet" href="styles.css?v=20261214d">
 <style>
 header.bar{background:var(--ink);color:var(--bg);padding:22px 20px}
 header.bar .in{max-width:1280px;margin:0 auto;display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;justify-content:space-between}
@@ -47,13 +47,27 @@ section.box.alert{background:var(--ok);border-color:var(--y)}
 .payrow label{display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:13px;color:var(--bg)}
 .payrow input{width:70px;padding:5px 8px;font-size:14px;border-radius:9px;background:var(--bg)}
 .payrow span{font-size:11px;color:var(--y)}
+.search{margin:0}
+.prow{display:grid;grid-template-columns:86px 1fr auto;gap:12px;align-items:center;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);padding:12px 18px;color:var(--ink);font:inherit}
+.prow:last-child{border-bottom:0}.prow:hover{background:var(--ok)}
+.prow small{display:block;color:var(--mute);font-size:12px}.prow .pm b{font-size:15px}
+.prow .pr{display:flex;flex-direction:column;align-items:flex-end;gap:2px}.prow .owe{color:#a6602b;font-weight:700}
+.stars-s{color:#d9ab3f;letter-spacing:1px;font-size:15px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.kpis div{background:var(--ink);color:var(--bg);border-radius:14px;padding:10px 12px}.kpis b{display:block;font-family:Anton,Impact,sans-serif;font-weight:400;font-size:22px;color:var(--y)}.kpis small{font-size:12px;color:var(--soft)}
+.crewrow{display:grid;grid-template-columns:minmax(160px,1fr) 2fr auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.crewrow:first-of-type{border-top:0}
+.crewrow .who{display:flex;gap:10px;align-items:center}.crewrow .who img,.crewrow .ini{width:38px;height:38px;border-radius:50%;object-fit:cover;background:var(--y);display:inline-flex;align-items:center;justify-content:center;font-family:Anton,sans-serif;flex:none}
+.crewrow small{display:block;color:var(--mute);font-size:12px}.crewrow .rec p{margin:4px 0 0;font-size:14px;font-style:italic}
+.crewrow .pp{display:flex;align-items:center;gap:8px}.crewrow .ok{color:var(--sea);font-weight:700}
+@media(max-width:640px){.crewrow{grid-template-columns:1fr}.prow{grid-template-columns:64px 1fr}.prow .pr{grid-column:2;align-items:flex-start}}
 </style>
 </head>
 <body>
 <div id="root"><div class="login"><h1>Loading…</h1></div></div>
 <script src="vendor/supabase.js"></script>
-<script src="config.js?v=20261214c"></script>
-<script src="common.js?v=20261214c"></script>
-<script src="admin.js?v=20261214c"></script>
+<script src="config.js?v=20261214d"></script>
+<script src="common.js?v=20261214d"></script>
+<script src="admin.js?v=20261214d"></script>
 </body>
 </html>

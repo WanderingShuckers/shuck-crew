@@ -116,6 +116,13 @@ create table if not exists public.crew_credits (
   paid_at timestamptz
 );
 
+-- Rutvik's private notes on a gig (client feedback, rebook, venue tips). Admin only.
+create table if not exists public.gig_notes (
+  gig_id bigint primary key references public.gigs on delete cascade,
+  note text not null default '',
+  updated_at timestamptz not null default now()
+);
+
 -- After-gig recap from each shucker: rating, oysters shucked, a note for Rutvik.
 create table if not exists public.gig_reports (
   gig_id bigint references public.gigs on delete cascade,
@@ -533,6 +540,7 @@ alter table public.gig_reports enable row level security;
 alter table public.crew_rates enable row level security;
 alter table public.crew_pay enable row level security;
 alter table public.crew_credits enable row level security;
+alter table public.gig_notes enable row level security;
 alter table public.weekly_digest_sent enable row level security;
 
 do $$ declare t text; p record; begin
@@ -562,6 +570,7 @@ create policy "assign read" on public.assignments for select using (is_admin() o
 -- pay: admin only.
 create policy "rates admin" on public.crew_rates for all using (is_admin()) with check (is_admin());
 create policy "pay admin" on public.crew_pay for all using (is_admin()) with check (is_admin());
+create policy "notes admin" on public.gig_notes for all using (is_admin()) with check (is_admin());
 create policy "credits admin" on public.crew_credits for all using (is_admin()) with check (is_admin());
 -- each shucker can read their own commissions (gig pay comes through my_history()).
 create policy "credits own read" on public.crew_credits for select using (user_id = auth.uid());
@@ -585,8 +594,8 @@ grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on public.profiles, public.gigs, public.availability, public.assignments,
   public.swap_requests, public.notifications, public.push_subscriptions to authenticated;
 grant select, insert, update on public.gig_reports to authenticated;
-grant select, insert, update, delete on public.crew_rates, public.crew_pay, public.crew_credits to authenticated;
-revoke all on public.crew_rates, public.crew_pay, public.crew_credits from anon;
+grant select, insert, update, delete on public.crew_rates, public.crew_pay, public.crew_credits, public.gig_notes to authenticated;
+revoke all on public.crew_rates, public.crew_pay, public.crew_credits, public.gig_notes from anon;
 revoke all on public.app_settings, public.reminders_sent, public.weekly_digest_sent from anon, authenticated;
 grant execute on function public.my_history(), public.check_in(bigint), public.request_swap(bigint, uuid), public.cancel_swap(bigint), public.decide_swap(bigint, boolean),
   public.is_admin(), public.is_crew(), public.is_on_gig(bigint), public.gig_fill() to authenticated;
