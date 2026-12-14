@@ -85,3 +85,7 @@ label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600}
 .mates { display: inline-flex; flex-wrap: wrap; gap: 6px 10px; vertical-align: middle; }
 .mate { display: inline-flex; align-items: center; gap: 6px; }
 .mate b { color: var(--y); }
+
+/* Add-to-Home-Screen guide */
+.banner .steps { margin: 4px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.banner.onhero { margin: 0 0 6px; color: var(--ink); }

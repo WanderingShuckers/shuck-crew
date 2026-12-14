@@ -27,6 +27,11 @@ function urlB64ToUint8(b64) {
 }
 
 const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+// Android/Chrome: hold the browser's install prompt so we can offer a one-tap "Install" button.
+let installPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; document.dispatchEvent(new Event("installready")); });
+window.addEventListener("appinstalled", () => { installPrompt = null; document.dispatchEvent(new Event("installready")); });
+async function promptInstall() { if (!installPrompt) return false; installPrompt.prompt(); const r = await installPrompt.userChoice; installPrompt = null; return r.outcome === "accepted"; }
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 

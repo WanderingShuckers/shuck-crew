@@ -79,6 +79,7 @@ function renderAuth(msg) {
   root.innerHTML = `<form class="hero" id="authForm" novalidate>
     <h1>${up ? "Join the<br>shucking crew" : "Welcome<br>back"}</h1>
     <p style="color:var(--soft);margin:0 0 6px">${up ? "Sign up once. After that, one tap tells Rutvik you're free for a gig." : "Sign in to see new gigs and your bookings."}</p>
+    ${installBanner().replace('class="banner"', 'class="banner onhero"')}
     ${up ? `<label>Full name<input name="full_name" autocomplete="name" required></label>
     <label>Mobile<input name="phone" type="tel" autocomplete="tel" required></label>` : ""}
     <label>Email<input name="email" type="email" autocomplete="email" required></label>
@@ -91,6 +92,7 @@ function renderAuth(msg) {
       ${up ? "" : `<button type="button" class="linkbtn" id="forgot">Forgot password</button>`}
     </div>
   </form>`;
+  bindInstall(root);
   $("#swapMode").onclick = () => { S.authMode = up ? "signin" : "signup"; renderAuth(); };
   if (!up) $("#forgot").onclick = async () => {
     const email = $("[name=email]").value.trim();
@@ -162,12 +164,26 @@ function render() {
   root.querySelectorAll("[data-ics]").forEach((b) => (b.onclick = () => downloadIcs(S.gigs.find((g) => g.id === +b.dataset.ics))));
   $("#menu").onclick = openSettings;
   const pb = $("#pushOn"); if (pb) pb.onclick = turnOnPush;
+  bindInstall(root);
   if (S.tab === "alerts" && unread) markRead();
 }
 
+const shareIcon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px" aria-label="Share"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>`;
+// "Put the app on your Home Screen": one tap on Android, three quick steps on iPhone (Apple doesn't allow one tap).
+function installBanner() {
+  if (isStandalone()) return "";
+  if (installPrompt) return `<div class="banner"><b>Put Shuck Crew on your Home Screen</b><span>It opens like an app and gets gig alerts.</span><button type="button" class="btn sm" data-install>Install the app</button></div>`;
+  if (isIOS()) return `<div class="banner"><b>Put Shuck Crew on your Home Screen</b><ol class="steps"><li>Tap ${shareIcon} <b>Share</b> at the bottom of Safari</li><li>Scroll down, tap <b>Add to Home Screen</b>, then <b>Add</b></li><li>Open Shuck Crew from your Home Screen and turn on notifications</li></ol></div>`;
+  return "";
+}
+function bindInstall(scope) {
+  scope.querySelectorAll("[data-install]").forEach((b) => (b.onclick = async () => { if (await promptInstall()) toast("Installed", "Open Shuck Crew from your Home Screen."); }));
+}
+document.addEventListener("installready", () => { if (S.me && S.me.status === "approved") render(); else if (!S.session) renderAuth(); });
+
 function pushBanner() {
   if (S.pushOn) return "";
-  if (isIOS() && !isStandalone()) return `<div class="banner"><b>Get gig alerts on your iPhone</b><span>Tap the Share button in Safari, then <b>Add to Home Screen</b>. Open Shuck Crew from your Home Screen and turn on notifications.</span></div>`;
+  const ib = installBanner(); if (ib) return ib;
   if (!pushSupported()) return "";
   if (Notification.permission === "denied") return `<div class="banner"><b>Notifications are blocked</b><span>Turn them on for this app in your phone's settings so you don't miss gigs.</span></div>`;
   return `<div class="banner"><b>Don't miss a gig</b><span>Turn on notifications for new gigs and reminders.</span><button class="btn sm" id="pushOn">Turn on notifications</button></div>`;
