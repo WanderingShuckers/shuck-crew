@@ -19,6 +19,8 @@ alter table public.profiles add column if not exists notify_new_gigs boolean not
 alter table public.profiles add column if not exists notify_weekly boolean not null default true;
 alter table public.profiles add column if not exists notify_day boolean not null default true;
 alter table public.profiles add column if not exists avatar_url text not null default '';
+alter table public.profiles add column if not exists transport text not null default '';
+alter table public.profiles add column if not exists bio text not null default '';
 
 create table if not exists public.gigs (
   id bigint generated always as identity primary key,

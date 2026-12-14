@@ -26,10 +26,11 @@ async function boot() {
   const { data: me } = await sb.from("profiles").select("*").eq("id", S.session.user.id).single();
   S.me = me;
   if (!me) return renderAuth("We couldn't find your crew profile. Try signing up again.");
-  if (me.status === "pending") return renderPending();
+  if (me.status === "pending") { S.hist = []; S.credits = []; return renderPending(); }
   if (me.status === "inactive") return renderInactive();
   S.pushOn = await pushIsOn();
-  await load();
+  await Promise.all([load(), loadProfile()]);
+  try { if (!localStorage.getItem("crew_profile_seen_" + me.id)) { S.tab = "profile"; localStorage.setItem("crew_profile_seen_" + me.id, "1"); } } catch {}
   render();
   channel = sb.channel("crew")
     .on("postgres_changes", { event: "*", schema: "public", table: "gigs" }, reload)
@@ -112,16 +113,18 @@ function renderAuth(msg) {
       : await sb.auth.signInWithPassword({ email: f.email.trim(), password: f.password });
     e.target.querySelector("[type=submit]").disabled = false;
     if (res.error) return (err.textContent = res.error.message);
+    if (up) { S.tab = "profile"; try { localStorage.setItem(LS_TAB, "profile"); } catch {} }
     if (up && !res.data.session) err.textContent = "Check your email to confirm your address, then sign in.";
   };
 }
 
 function renderPending() {
-  root.innerHTML = `<div class="hero"><h1>You're on<br>the list</h1>
-    <p style="color:var(--soft)">Thanks, ${esc(S.me.full_name.split(" ")[0] || "friend")}. Rutvik will approve your account, then gigs will show up here. This page updates by itself.</p>
-    <div style="flex:1"></div><button class="btn ghost-l full" id="out">Sign out</button></div>`;
-  $("#out").onclick = () => sb.auth.signOut();
-  channel = sb.channel("pending").on("postgres_changes", { event: "UPDATE", schema: "public", table: "profiles", filter: `id=eq.${S.me.id}` }, boot).subscribe();
+  root.innerHTML = `<header class="top"><div><div class="muted" style="font-size:13px">Welcome to the crew</div><h1>Your profile</h1></div></header>
+    <div class="banner"><b>You're on the list</b><span>Rutvik will approve your account, then gigs show up here. Meanwhile, set up your profile.</span></div>
+    ${installBanner()}
+    <main class="list">${profileBody()}</main>`;
+  bindProfile(root); bindInstall(root);
+  if (!channel) channel = sb.channel("pending").on("postgres_changes", { event: "UPDATE", schema: "public", table: "profiles", filter: `id=eq.${S.me.id}` }, (p) => { if (p.new.status !== "pending") { S.tab = "profile"; boot(); } }).subscribe();
 }
 
 function renderInactive() {
@@ -134,11 +137,12 @@ function render() {
   const mine = S.gigs.filter((g) => crewOn(g.id).includes(uid));
   const open = S.gigs.filter((g) => !crewOn(g.id).includes(uid) && filled(g.id) < g.shuckers_needed);
   const unread = S.notes.filter((n) => !n.read).length;
-  const titles = { new: "New gigs", mine: "Your gigs", alerts: "Alerts" };
+  const titles = { profile: "Profile", new: "New gigs", mine: "Your gigs", alerts: "Alerts" };
   let body = "";
   if (S.tab === "new") body = open.length ? open.map(newCard).join("") : `<div class="empty">No open gigs right now. You'll get a notification when one is posted.</div>`;
   const recaps = S.recent.filter((g) => crewOn(g.id).includes(uid) && !S.reported.has(g.id) && ended(g));
   if (S.tab === "mine") body = recaps.map(recapCard).join("") + (mine.length ? mine.filter((g) => !ended(g)).map(mineCard).join("") : recaps.length ? "" : `<div class="empty">Nothing booked yet. Gigs you're assigned to show up here.</div>`);
+  if (S.tab === "profile") body = profileBody();
   if (S.tab === "alerts") body = S.notes.length ? S.notes.map(noteCard).join("") : `<div class="empty">No alerts yet.</div>`;
   root.innerHTML = `
     <header class="top"><div><div class="muted" style="font-size:13px">Hey ${esc(S.me.full_name.split(" ")[0])}</div><h1>${titles[S.tab]}</h1></div>
@@ -146,8 +150,8 @@ function render() {
       <button class="iconbtn avbtn" id="menu" aria-label="Your profile">${S.me.avatar_url ? avatar(S.me, 40) : `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>`}</button></div></header>
     ${pushBanner()}
     <main class="list">${body}</main>
-    <nav class="tabs">${["new", "mine", "alerts"].map((k) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ""}>${titles[k]}${k === "alerts" && unread ? `<span class="dot">${unread}</span>` : ""}</button>`).join("")}</nav>`;
-  root.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; try { localStorage.setItem(LS_TAB, S.tab); } catch {} S.swapFor = null; render(); scrollTo(0, 0); if (S.tab === "alerts") markRead(); }));
+    <nav class="tabs">${["profile", "new", "mine", "alerts"].map((k) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ""}>${titles[k]}${k === "alerts" && unread ? `<span class="dot">${unread}</span>` : ""}</button>`).join("")}</nav>`;
+  root.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; try { localStorage.setItem(LS_TAB, S.tab); } catch {} S.swapFor = null; render(); scrollTo(0, 0); if (S.tab === "alerts") markRead(); if (S.tab === "profile") loadProfile().then(() => S.tab === "profile" && render()); }));
   root.querySelectorAll("[data-avail]").forEach((b) => (b.onclick = () => toggleAvail(+b.dataset.avail)));
   root.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => {
     const [gid, n] = b.dataset.star.split(":").map(Number); S.rate[gid] = n;
@@ -162,7 +166,8 @@ function render() {
   root.querySelectorAll("[data-closepick]").forEach((b) => (b.onclick = () => { S.swapFor = null; render(); }));
   root.querySelectorAll("[data-pick]").forEach((b) => (b.onclick = () => requestSwap(S.swapFor, b.dataset.pick, b.dataset.name)));
   root.querySelectorAll("[data-ics]").forEach((b) => (b.onclick = () => downloadIcs(S.gigs.find((g) => g.id === +b.dataset.ics))));
-  $("#menu").onclick = openSettings;
+  $("#menu").onclick = () => { S.tab = "profile"; try { localStorage.setItem(LS_TAB, S.tab); } catch {} render(); scrollTo(0, 0); };
+  bindProfile(root);
   const pb = $("#pushOn"); if (pb) pb.onclick = turnOnPush;
   bindInstall(root);
   if (S.tab === "alerts" && unread) markRead();
@@ -346,36 +351,43 @@ async function uploadAvatar(file) {
   S.me.avatar_url = url;
 }
 
-async function openSettings() {
-  const el = document.createElement("div");
-  el.className = "sheet";
-  el.innerHTML = `<div class="in tall"><div class="muted" style="text-align:center">Loading your profile…</div></div>`;
-  document.body.append(el);
+// ───────── Profile (a tab of its own; also the first screen after sign-up) ─────────
+async function loadProfile() {
   const [h, c] = await Promise.all([sb.rpc("my_history"), sb.from("crew_credits").select("*").eq("user_id", S.me.id).order("created_at", { ascending: false })]);
-  const hist = h.data || [], credits = c.data || [];
+  S.hist = h.data || []; S.credits = c.data || [];
+}
+
+function profileBody() {
+  const hist = S.hist || [], credits = S.credits || [];
   const year = todayISO().slice(0, 4);
   const earnedYear = hist.filter((g) => g.gig_date.slice(0, 4) === year).reduce((n, g) => n + (+g.amount || 0), 0) + credits.filter((x) => x.created_at.slice(0, 4) === year).reduce((n, x) => n + +x.amount, 0);
   const owed = hist.filter((g) => !g.paid_at).reduce((n, g) => n + (+g.amount || 0), 0) + credits.filter((x) => !x.paid_at).reduce((n, x) => n + +x.amount, 0);
   const oysters = hist.reduce((n, g) => n + (g.oysters || 0), 0);
   const since = S.me.created_at ? new Date(S.me.created_at).toLocaleDateString([], { month: "long", year: "numeric" }) : "";
-  el.innerHTML = `<form class="in tall" role="dialog" aria-label="Your profile">
+  const fresh = !S.me.avatar_url || !S.me.transport;
+  return `<form class="profile" id="pf">
+    ${fresh ? `<div class="banner" style="margin:0"><b>Set up your profile</b><span>Add a photo so the crew knows who's who, and tell Rutvik how you get to gigs.</span></div>` : ""}
     <div class="phead">
-      <label class="avpick" title="Change photo">${avatar(S.me, 76)}<span class="cam">Edit</span><input type="file" accept="image/*" id="pPhoto" hidden></label>
+      <label class="avpick" title="Change photo">${avatar(S.me, 84)}<span class="cam">${S.me.avatar_url ? "Edit" : "Add photo"}</span><input type="file" accept="image/*" id="pPhoto" hidden></label>
       <div><h2 style="font-size:28px">${esc(S.me.full_name || "Your profile")}</h2><div class="muted" style="font-size:13px">${since ? `Shucking with us since ${esc(since)}` : ""}</div></div>
     </div>
-    <div class="stats">
+    ${S.me.status === "approved" ? `<div class="stats">
       <div><b>${hist.length}</b><span>Gigs worked</span></div>
       <div><b>${oysters ? oysters.toLocaleString() : "—"}</b><span>Oysters shucked</span></div>
       <div><b>${usd(earnedYear)}</b><span>Earned in ${year}</span></div>
       <div><b>${usd(owed)}</b><span>Not yet paid</span></div>
-    </div>
-    ${credits.length ? `<section class="hist"><h3>Referral commissions</h3>${credits.map((x) => `<div class="hrow"><div><b>${esc(x.note || "Referral")}</b><small>${new Date(x.created_at).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}</small></div><div class="amt">${usd(x.amount)}<small class="${x.paid_at ? "ok" : ""}">${x.paid_at ? "Paid" : "Owed"}</small></div></div>`).join("")}</section>` : ""}
-    <section class="hist"><h3>Your gigs</h3>${hist.length ? hist.map((g) => `<div class="hrow"><div><b>${esc(g.client)}</b><small>${esc(day(g.gig_date))}${g.oysters ? ` · ${g.oysters.toLocaleString()} oysters` : ""}${g.rating ? ` · ${"★".repeat(g.rating)}` : ""}</small></div><div class="amt">${g.amount != null ? usd(g.amount) : "—"}<small class="${g.paid_at ? "ok" : ""}">${g.amount == null ? "Pay pending" : g.paid_at ? "Paid" : "Owed"}</small></div></div>`).join("") : `<div class="muted" style="font-size:14px">Your finished gigs will show up here.</div>`}</section>
-    <h3 style="margin-top:6px">Your details</h3>
+    </div>` : ""}
+    <h3>Your details</h3>
     <label>Full name<input name="full_name" value="${esc(S.me.full_name)}" required></label>
     <label>Mobile<input name="phone" type="tel" value="${esc(S.me.phone)}"></label>
-    <div class="muted" style="font-size:14px">Signed in as ${esc(S.me.email)}</div>
-    <div class="muted" style="font-size:14px">Notifications: <b style="color:var(--ink)">${S.pushOn ? "on for this phone" : "off"}</b></div>
+    <label>How do you get to gigs?<select name="transport">${["", "I drive", "Public transport", "Either"].map((v) => `<option value="${v}" ${S.me.transport === v ? "selected" : ""}>${v || "Choose…"}</option>`).join("")}</select></label>
+    <label>About you <span class="muted" style="font-weight:400">(optional)</span><textarea name="bio" placeholder="Years shucking, favorite oysters, events you've worked…">${esc(S.me.bio || "")}</textarea></label>
+    <div class="muted" style="font-size:13px">Signed in as ${esc(S.me.email)}</div>
+    <button class="btn y" type="submit">Save profile</button>
+    ${S.me.status === "approved" && credits.length ? `<section class="hist"><h3>Referral commissions</h3>${credits.map((x) => `<div class="hrow"><div><b>${esc(x.note || "Referral")}</b><small>${new Date(x.created_at).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}</small></div><div class="amt">${usd(x.amount)}<small class="${x.paid_at ? "ok" : ""}">${x.paid_at ? "Paid" : "Owed"}</small></div></div>`).join("")}</section>` : ""}
+    ${S.me.status === "approved" ? `<section class="hist"><h3>Gig history</h3>${hist.length ? hist.map((g) => `<div class="hrow"><div><b>${esc(g.client)}</b><small>${esc(day(g.gig_date))}${g.oysters ? ` · ${g.oysters.toLocaleString()} oysters` : ""}${g.rating ? ` · ${"★".repeat(g.rating)}` : ""}</small></div><div class="amt">${g.amount != null ? usd(g.amount) : "—"}<small class="${g.paid_at ? "ok" : ""}">${g.amount == null ? "Pay pending" : g.paid_at ? "Paid" : "Owed"}</small></div></div>`).join("") : `<div class="muted" style="font-size:14px">Your finished gigs will show up here.</div>`}</section>` : ""}
+    ${S.me.status === "approved" ? `<h3>Notifications</h3>
+    <div class="muted" style="font-size:14px">This phone: <b style="color:var(--ink)">${S.pushOn ? "on" : "off"}</b></div>
     ${S.pushOn ? "" : `<button type="button" class="btn sea" id="sPush">Turn on notifications</button>`}
     <fieldset class="prefs"><legend>Notify me about</legend>
       <label class="pref"><span><b>New gigs</b><small>When Rutvik posts a gig</small></span><input type="checkbox" name="notify_new_gigs" ${S.me.notify_new_gigs !== false ? "checked" : ""}></label>
@@ -383,29 +395,31 @@ async function openSettings() {
       <label class="pref"><span><b>24 hours before</b><small>Confirmation the day before each gig</small></span><input type="checkbox" name="notify_day" ${S.me.notify_day !== false ? "checked" : ""}></label>
       <small class="muted">Being booked, swaps and changes to your gigs always notify you.</small>
     </fieldset>
-    <button class="btn y" type="submit">Save</button>
+    <button class="btn y" type="submit">Save</button>` : ""}
     ${S.me.role === "admin" ? `<a class="btn ghost" style="text-align:center;text-decoration:none" href="admin.html">Open the backend</a>` : ""}
-    <div class="row between"><button type="button" class="btn ghost" id="sOut">Sign out</button><button type="button" class="btn ghost" id="sClose">Close</button></div>
+    <button type="button" class="btn ghost" id="sOut">Sign out</button>
   </form>`;
-  const close = () => el.remove();
-  el.onclick = (e) => { if (e.target === el) close(); };
-  $("#sClose", el).onclick = close;
-  $("#sOut", el).onclick = () => { close(); sb.auth.signOut(); };
-  const sp = $("#sPush", el); if (sp) sp.onclick = async () => { close(); await turnOnPush(); };
-  $("#pPhoto", el).onchange = async (e) => {
+}
+
+function bindProfile(scope) {
+  const f = $("#pf", scope); if (!f) return;
+  $("#sOut", scope).onclick = () => sb.auth.signOut();
+  const sp = $("#sPush", scope); if (sp) sp.onclick = turnOnPush;
+  $("#pPhoto", scope).onchange = async (e) => {
     const file = e.target.files && e.target.files[0]; if (!file) return;
-    const pick = $(".avpick", el); pick.classList.add("busy");
-    try { await uploadAvatar(file); pick.querySelector(".av").outerHTML = avatar(S.me, 76); toast("Photo updated", ""); render(); }
+    const pick = $(".avpick", scope); pick.classList.add("busy");
+    try { await uploadAvatar(file); toast("Photo saved", "Looking good."); }
     catch (err) { toast("Photo didn't upload", err.message || String(err)); }
-    pick.classList.remove("busy");
+    pick.classList.remove("busy"); rerender();
   };
-  el.querySelector("form").onsubmit = async (e) => {
+  f.onsubmit = async (e) => {
     e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
-    const upd = { full_name: f.full_name.trim(), phone: f.phone.trim(),
-      notify_new_gigs: "notify_new_gigs" in f, notify_weekly: "notify_weekly" in f, notify_day: "notify_day" in f };
+    const d = Object.fromEntries(new FormData(f));
+    const upd = { full_name: d.full_name.trim(), phone: d.phone.trim(), transport: d.transport || "", bio: (d.bio || "").trim() };
+    if (S.me.status === "approved") Object.assign(upd, { notify_new_gigs: "notify_new_gigs" in d, notify_weekly: "notify_weekly" in d, notify_day: "notify_day" in d });
     const { error } = await sb.from("profiles").update(upd).eq("id", S.me.id);
     if (error) return toast("Didn't save", error.message);
-    Object.assign(S.me, upd); close(); render(); toast("Saved", "");
+    Object.assign(S.me, upd); toast("Profile saved", S.me.status === "approved" ? "" : "Rutvik will approve you soon."); rerender();
   };
 }
+const rerender = () => (S.me.status === "pending" ? renderPending() : render());
