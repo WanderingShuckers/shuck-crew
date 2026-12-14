@@ -36,6 +36,8 @@ create table if not exists public.gigs (
   status text not null default 'open' check (status in ('open','cancelled')),
   created_at timestamptz not null default now()
 );
+-- Times can be TBD for gigs booked far ahead.
+alter table public.gigs alter column setup_time drop not null, alter column service_start drop not null, alter column service_end drop not null;
 
 create table if not exists public.availability (
   gig_id bigint references public.gigs on delete cascade,
@@ -155,7 +157,7 @@ $$;
 
 create or replace function public.fmt_gig(g public.gigs) returns text
 language sql immutable as $$
-  select to_char(g.gig_date, 'Dy, Mon FMDD') || ' · setup ' || to_char(g.setup_time, 'FMHH12:MI AM');
+  select to_char(g.gig_date, 'Dy, Mon FMDD') || ' · setup ' || coalesce(to_char(g.setup_time, 'FMHH12:MI AM'), 'time TBD');
 $$;
 
 -- New sign-up → profile row (waits for approval). The very first account becomes the admin.
@@ -199,6 +201,8 @@ create trigger guard_profile before update on public.profiles
 create or replace function public.on_gig_created() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
+  -- Bulk imports (e.g. from the dispatch sheet) don't blast the crew.
+  if current_setting('crew.importing', true) = 'on' then return new; end if;
   insert into notifications (user_id, gig_id, kind, title, body)
   select p.id, new.id, 'new_gig', 'New gig: ' || new.client,
          fmt_gig(new) || ' · ' || new.shuckers_needed || case when new.shuckers_needed = 1 then ' shucker needed' else ' shuckers needed' end

@@ -310,7 +310,9 @@ async function turnOnPush() {
 function downloadIcs(g) {
   const dt = (d, t) => d.replace(/-/g, "") + "T" + t.slice(0, 5).replace(":", "") + "00";
   const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Wandering Shuckers//Crew//EN", "BEGIN:VEVENT",
-    `UID:gig-${g.id}@shuck-crew`, `DTSTART;TZID=America/New_York:${dt(g.gig_date, g.setup_time)}`, `DTEND;TZID=America/New_York:${dt(g.gig_date, g.service_end)}`,
+    `UID:gig-${g.id}@shuck-crew`, ...(g.setup_time && g.service_end
+      ? [`DTSTART;TZID=America/New_York:${dt(g.gig_date, g.setup_time)}`, `DTEND;TZID=America/New_York:${dt(g.gig_date, g.service_end)}`]
+      : [`DTSTART;VALUE=DATE:${g.gig_date.replace(/-/g, "")}`]),
     `SUMMARY:Shucking: ${g.client}`, `LOCATION:${g.venue.replace(/[,;]/g, "\\$&")}`,
     `DESCRIPTION:Setup ${t12(g.setup_time)}\\, service ${t12(g.service_start)}-${t12(g.service_end)}. ${(g.details || "").replace(/\n/g, "\\n").replace(/[,;]/g, "\\$&")}`,
     "END:VEVENT", "END:VCALENDAR"].join("\r\n");
