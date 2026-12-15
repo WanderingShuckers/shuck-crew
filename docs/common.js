@@ -60,3 +60,17 @@ async function pushIsOn() {
   const reg = await navigator.serviceWorker.getRegistration();
   return !!(reg && (await reg.pushManager.getSubscription()));
 }
+
+// "Brooklyn, NY" from a full venue address (addresses in the dispatch sheet vary a lot).
+function cityOf(v) {
+  const s = String(v || "").replace(/\s*\b\d{5}(-\d{4})?\s*$/, "").trim();
+  const parts = s.split(",").map((x) => x.trim()).filter(Boolean);
+  if (!parts.length) return "";
+  const last = parts[parts.length - 1];
+  if (/^nyc$/i.test(last)) return "New York, NY";
+  const town = (t) => (/\d/.test(t || "") ? t.split(/\s+/).pop() : t || "").replace(/^.*\.\s*/, "");
+  if (/^[A-Za-z]{2}$/.test(last)) return parts.length > 1 ? `${town(parts[parts.length - 2])}, ${last.toUpperCase()}` : last.toUpperCase();
+  const m = last.match(/^(.*\S)\s+([A-Z]{2})$/);
+  if (m) return `${town(m[1])}, ${m[2]}`;
+  return parts.length > 1 ? last : s;
+}

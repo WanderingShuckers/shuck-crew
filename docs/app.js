@@ -1,5 +1,5 @@
 // Crew app: sign up / sign in, New gigs, Your gigs, Alerts, swaps, notifications.
-const S = { session: null, me: null, tab: "new", authMode: "signup", gigs: [], recent: [], reported: new Set(), rate: {}, assigns: [], fill: {}, avail: new Set(), swaps: [], people: [], notes: [], swapFor: null, pushOn: false, busy: false };
+const S = { session: null, me: null, tab: "new", authMode: "signup", gigs: [], recent: [], reported: new Set(), rate: {}, assigns: [], fill: {}, avail: new Set(), swaps: [], people: [], notes: [], swapFor: null, open: new Set(), shut: new Set(), mate: null, team: {}, pushOn: false, busy: false };
 const root = $("#root");
 let channel;
 
@@ -27,7 +27,7 @@ async function boot() {
   S.me = me;
   if (!me) return renderAuth("We couldn't find your crew profile. Try signing up again.");
   if (me.status === "pending") { S.hist = []; S.credits = []; return renderPending(); }
-  if (me.status === "inactive") return renderInactive();
+  if (me.status === "inactive" || me.status === "removed") return renderInactive(me.status === "removed");
   S.pushOn = await pushIsOn();
   await Promise.all([load(), loadProfile()]);
   try { if (!localStorage.getItem("crew_profile_seen_" + me.id)) { S.tab = "profile"; localStorage.setItem("crew_profile_seen_" + me.id, "1"); } } catch {}
@@ -54,7 +54,7 @@ async function load() {
     sb.rpc("gig_fill"),
     sb.from("availability").select("gig_id").eq("user_id", uid),
     sb.from("swap_requests").select("*").eq("status", "pending"),
-    sb.from("profiles").select("id,full_name,status,role,avatar_url").eq("status", "approved").order("full_name"),
+    sb.from("profiles").select("id,full_name,status,role,avatar_url,transport,bio,created_at").eq("status", "approved").order("full_name"),
     sb.from("notifications").select("*").eq("user_id", uid).order("created_at", { ascending: false }).limit(60),
     sb.from("gigs").select("*").eq("status", "open").gte("gig_date", weekAgo).lte("gig_date", todayISO()).order("gig_date"),
     sb.from("gig_reports").select("gig_id").eq("user_id", uid),
@@ -127,8 +127,8 @@ function renderPending() {
   if (!channel) channel = sb.channel("pending").on("postgres_changes", { event: "UPDATE", schema: "public", table: "profiles", filter: `id=eq.${S.me.id}` }, (p) => { if (p.new.status !== "pending") { S.tab = "profile"; boot(); } }).subscribe();
 }
 
-function renderInactive() {
-  root.innerHTML = `<div class="hero"><h1>Account paused</h1><p style="color:var(--soft)">Your crew account isn't active right now. Reach out to Rutvik if that's a mistake.</p><div style="flex:1"></div><button class="btn ghost-l full" id="out">Sign out</button></div>`;
+function renderInactive(removed) {
+  root.innerHTML = `<div class="hero"><h1>${removed ? "No longer on the crew" : "Account paused"}</h1><p style="color:var(--soft)">${removed ? "This account has been taken off the Wandering Shuckers crew." : "Your crew account isn't active right now."} Reach out to Rutvik if that's a mistake.</p><div style="flex:1"></div><button class="btn ghost-l full" id="out">Sign out</button></div>`;
   $("#out").onclick = () => sb.auth.signOut();
 }
 
@@ -137,21 +137,22 @@ function render() {
   const mine = S.gigs.filter((g) => crewOn(g.id).includes(uid));
   const open = S.gigs.filter((g) => !crewOn(g.id).includes(uid) && filled(g.id) < g.shuckers_needed);
   const unread = S.notes.filter((n) => !n.read).length;
-  const titles = { profile: "Profile", new: "New gigs", mine: "Your gigs", alerts: "Alerts" };
+  const titles = { profile: "Profile", new: "New gigs", mine: "Your gigs", alerts: "Alerts", team: "The team" };
   let body = "";
   if (S.tab === "new") body = open.length ? open.map(newCard).join("") : `<div class="empty">No open gigs right now. You'll get a notification when one is posted.</div>`;
   const recaps = S.recent.filter((g) => crewOn(g.id).includes(uid) && !S.reported.has(g.id) && ended(g));
   if (S.tab === "mine") body = recaps.map(recapCard).join("") + (mine.length ? mine.filter((g) => !ended(g)).map(mineCard).join("") : recaps.length ? "" : `<div class="empty">Nothing booked yet. Gigs you're assigned to show up here.</div>`);
   if (S.tab === "profile") body = profileBody();
+  if (S.tab === "team") body = S.mate ? mateView(S.mate) : teamGrid();
   if (S.tab === "alerts") body = S.notes.length ? S.notes.map(noteCard).join("") : `<div class="empty">No alerts yet.</div>`;
   root.innerHTML = `
-    <header class="top"><div><div class="muted" style="font-size:13px">Hey ${esc(S.me.full_name.split(" ")[0])}</div><h1>${titles[S.tab]}</h1></div>
+    <header class="top"><div>${S.tab === "team" ? `<button class="back" id="back">‹ ${S.mate ? "The team" : "Your profile"}</button>` : `<div class="muted" style="font-size:13px">Hey ${esc(S.me.full_name.split(" ")[0])}</div>`}<h1>${S.tab === "team" && S.mate ? "Crew" : titles[S.tab]}</h1></div>
       <div class="row"><span class="pill" style="background:var(--ink);color:var(--y);border:0">${mine.filter((g) => !ended(g)).length} booked</span>
       <button class="iconbtn avbtn" id="menu" aria-label="Your profile">${S.me.avatar_url ? avatar(S.me, 40) : `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>`}</button></div></header>
     ${pushBanner()}
     <main class="list">${body}</main>
     <nav class="tabs">${["profile", "new", "mine", "alerts"].map((k) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ""}>${titles[k]}${k === "alerts" && unread ? `<span class="dot">${unread}</span>` : ""}</button>`).join("")}</nav>`;
-  root.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; try { localStorage.setItem(LS_TAB, S.tab); } catch {} S.swapFor = null; render(); scrollTo(0, 0); if (S.tab === "alerts") markRead(); if (S.tab === "profile") loadProfile().then(() => S.tab === "profile" && render()); }));
+  root.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; S.mate = null; try { localStorage.setItem(LS_TAB, S.tab); } catch {} S.swapFor = null; render(); scrollTo(0, 0); if (S.tab === "alerts") markRead(); if (S.tab === "profile") loadProfile().then(() => S.tab === "profile" && render()); }));
   root.querySelectorAll("[data-avail]").forEach((b) => (b.onclick = () => toggleAvail(+b.dataset.avail)));
   root.querySelectorAll("[data-star]").forEach((b) => (b.onclick = () => {
     const [gid, n] = b.dataset.star.split(":").map(Number); S.rate[gid] = n;
@@ -166,7 +167,12 @@ function render() {
   root.querySelectorAll("[data-closepick]").forEach((b) => (b.onclick = () => { S.swapFor = null; render(); }));
   root.querySelectorAll("[data-pick]").forEach((b) => (b.onclick = () => requestSwap(S.swapFor, b.dataset.pick, b.dataset.name)));
   root.querySelectorAll("[data-ics]").forEach((b) => (b.onclick = () => downloadIcs(S.gigs.find((g) => g.id === +b.dataset.ics))));
-  $("#menu").onclick = () => { S.tab = "profile"; try { localStorage.setItem(LS_TAB, S.tab); } catch {} render(); scrollTo(0, 0); };
+  root.querySelectorAll("details[data-g]").forEach((d) => d.addEventListener("toggle", () => { const id = +d.dataset.g; if (d.open) { S.open.add(id); S.shut.delete(id); } else { S.open.delete(id); S.shut.add(id); } }));
+  root.querySelectorAll("details[data-sec]").forEach((d) => d.addEventListener("toggle", () => { S.secs = S.secs || {}; S.secs[d.dataset.sec] = d.open; }));
+  root.querySelectorAll("[data-team]").forEach((b) => (b.onclick = () => openTeam()));
+  root.querySelectorAll("[data-mate]").forEach((b) => (b.onclick = () => { S.mate = b.dataset.mate; render(); scrollTo(0, 0); }));
+  const bk = $("#back"); if (bk) bk.onclick = () => { if (S.mate) S.mate = null; else S.tab = "profile"; render(); scrollTo(0, 0); };
+  $("#menu").onclick = () => { S.tab = "profile"; S.mate = null; try { localStorage.setItem(LS_TAB, S.tab); } catch {} render(); scrollTo(0, 0); };
   bindProfile(root);
   const pb = $("#pushOn"); if (pb) pb.onclick = turnOnPush;
   bindInstall(root);
@@ -202,14 +208,24 @@ function facts(g) {
   return `<div style="font-size:14px">${esc(bits.join(" · "))}</div>${g.details ? `<div style="font-size:14px;white-space:pre-line">${esc(g.details)}</div>` : ""}`;
 }
 
+// Collapsed gig bar: date, time and town. Tap to open the full details.
+const isOpen = (g, dflt) => S.open.has(g.id) || (dflt && !S.shut.has(g.id));
+function gigSummary(g, badge) {
+  const when = g.setup_time ? `${t12(g.setup_time)} setup` : g.service_start ? t12(g.service_start) : "Time TBD";
+  return `<summary><span class="sumtxt"><b>${day(g.gig_date)}</b><span>${esc(when)} · ${esc(cityOf(g.venue) || "Place TBD")}</span></span>${badge || ""}<span class="chev" aria-hidden="true"></span></summary>`;
+}
+
 function newCard(g) {
   const left = g.shuckers_needed - filled(g.id), on = S.avail.has(g.id);
-  return `<article class="card">
-    <div class="row between" style="align-items:flex-start"><div><div class="kick">${day(g.gig_date)}</div><div class="title">${esc(g.client)}</div></div><span class="pill">${left} ${left === 1 ? "spot" : "spots"} left</span></div>
+  return `<details class="card gig" data-g="${g.id}" ${isOpen(g) ? "open" : ""}>
+    ${gigSummary(g, on ? `<span class="pill in">You're in</span>` : `<span class="pill">${left} ${left === 1 ? "spot" : "spots"} left</span>`)}
+    <div class="gbody">
+    <div class="title">${esc(g.client)}</div>
     <a class="muted" style="font-size:14px" href="${mapsUrl(g.venue)}" target="_blank" rel="noopener">${esc(g.venue)}</a>
     ${timesBlock(g)}${facts(g)}
     ${on ? `<button class="btn sea full" data-avail="${g.id}">You're on the list · tap to undo</button>` : `<button class="btn full" data-avail="${g.id}">I'm available</button>`}
-  </article>`;
+    </div>
+  </details>`;
 }
 
 // A gig counts as done one hour after service ends (phone's clock; crew are in New York).
@@ -243,8 +259,11 @@ function mineCard(g) {
       <div class="row">${options.length ? options.map((p) => `<button class="btn y sm" data-pick="${p.id}" data-name="${esc(p.full_name)}">${esc(p.full_name)}</button>`).join("") : `<span style="color:var(--soft)">No one else is on the crew list yet.</span>`}</div>
       <button class="linkbtn" style="align-self:flex-start;color:var(--y)" data-closepick>Never mind</button></div>`;
   else swapUI = `<button class="btn ghost-l full" data-swap="${g.id}">Request a swap</button>`;
-  return `<article class="card dark">
-    <div><div class="kick">${day(g.gig_date)} · setup ${t12(g.setup_time)}</div><div class="title">${esc(g.client)}</div></div>
+  const today = g.gig_date === todayISO();
+  return `<details class="card dark gig" data-g="${g.id}" ${isOpen(g, today || S.swapFor === g.id || !!sw) ? "open" : ""}>
+    ${gigSummary(g, today ? `<span class="pill now">Today</span>` : "")}
+    <div class="gbody">
+    <div class="title">${esc(g.client)}</div>
     <a href="${mapsUrl(g.venue)}" target="_blank" rel="noopener" style="font-size:14px">${esc(g.venue)}</a>
     ${timesBlock(g)}${facts(g)}
     ${g.onsite_contact ? `<div style="font-size:14px">On-site contact: ${esc(g.onsite_contact)}</div>` : ""}
@@ -252,7 +271,8 @@ function mineCard(g) {
     ${checkInUI(g)}
     <div class="row"><a class="btn sm y" style="text-decoration:none" href="${mapsUrl(g.venue)}" target="_blank" rel="noopener">Directions</a><button class="btn sm ghost-l" data-ics="${g.id}">Add to calendar</button></div>
     ${swapUI}
-  </article>`;
+    </div>
+  </details>`;
 }
 
 function noteCard(n) {
@@ -365,6 +385,8 @@ function profileBody() {
   const oysters = hist.reduce((n, g) => n + (g.oysters || 0), 0);
   const since = S.me.created_at ? new Date(S.me.created_at).toLocaleDateString([], { month: "long", year: "numeric" }) : "";
   const fresh = !S.me.avatar_url || !S.me.transport;
+  const ok = S.me.status === "approved";
+  const sec = (key, title, inner, dflt, sub) => `<details class="sec" data-sec="${key}" ${(S.secs && key in S.secs ? S.secs[key] : dflt) ? "open" : ""}><summary><span class="sumtxt"><b>${title}</b>${sub ? `<span>${sub}</span>` : ""}</span><span class="chev" aria-hidden="true"></span></summary><div class="sbody">${inner}</div></details>`;
   return `<form class="profile" id="pf">
     ${fresh ? `<div class="banner" style="margin:0"><b>Set up your profile</b><span>Add a photo so the crew knows who's who, and tell Rutvik how you get to gigs.</span></div>` : ""}
     <div class="phead">
@@ -377,25 +399,26 @@ function profileBody() {
       <div><b>${usd(earnedYear)}</b><span>Earned in ${year}</span></div>
       <div><b>${usd(owed)}</b><span>Not yet paid</span></div>
     </div>` : ""}
-    <h3>Your details</h3>
-    <label>Full name<input name="full_name" value="${esc(S.me.full_name)}" required></label>
-    <label>Mobile<input name="phone" type="tel" value="${esc(S.me.phone)}"></label>
-    <label>How do you get to gigs?<select name="transport">${["", "I drive", "Public transport", "Either"].map((v) => `<option value="${v}" ${S.me.transport === v ? "selected" : ""}>${v || "Choose…"}</option>`).join("")}</select></label>
-    <label>About you <span class="muted" style="font-weight:400">(optional)</span><textarea name="bio" placeholder="Years shucking, favorite oysters, events you've worked…">${esc(S.me.bio || "")}</textarea></label>
-    <div class="muted" style="font-size:13px">Signed in as ${esc(S.me.email)}</div>
-    <button class="btn y" type="submit">Save profile</button>
-    ${S.me.status === "approved" && credits.length ? `<section class="hist"><h3>Referral commissions</h3>${credits.map((x) => `<div class="hrow"><div><b>${esc(x.note || "Referral")}</b><small>${new Date(x.created_at).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}</small></div><div class="amt">${usd(x.amount)}<small class="${x.paid_at ? "ok" : ""}">${x.paid_at ? "Paid" : "Owed"}</small></div></div>`).join("")}</section>` : ""}
-    ${S.me.status === "approved" ? `<section class="hist"><h3>Gig history</h3>${hist.length ? hist.map((g) => `<div class="hrow"><div><b>${esc(g.client)}</b><small>${esc(day(g.gig_date))}${g.oysters ? ` · ${g.oysters.toLocaleString()} oysters` : ""}${g.rating ? ` · ${"★".repeat(g.rating)}` : ""}</small></div><div class="amt">${g.amount != null ? usd(g.amount) : "—"}<small class="${g.paid_at ? "ok" : ""}">${g.amount == null ? "Pay pending" : g.paid_at ? "Paid" : "Owed"}</small></div></div>`).join("") : `<div class="muted" style="font-size:14px">Your finished gigs will show up here.</div>`}</section>` : ""}
-    ${S.me.status === "approved" ? `<h3>Notifications</h3>
-    <div class="muted" style="font-size:14px">This phone: <b style="color:var(--ink)">${S.pushOn ? "on" : "off"}</b></div>
-    ${S.pushOn ? "" : `<button type="button" class="btn sea" id="sPush">Turn on notifications</button>`}
-    <fieldset class="prefs"><legend>Notify me about</legend>
-      <label class="pref"><span><b>New gigs</b><small>When Rutvik posts a gig</small></span><input type="checkbox" name="notify_new_gigs" ${S.me.notify_new_gigs !== false ? "checked" : ""}></label>
-      <label class="pref"><span><b>Monday rundown</b><small>Your gigs for the week, Monday 8 AM</small></span><input type="checkbox" name="notify_weekly" ${S.me.notify_weekly !== false ? "checked" : ""}></label>
-      <label class="pref"><span><b>24 hours before</b><small>Confirmation the day before each gig</small></span><input type="checkbox" name="notify_day" ${S.me.notify_day !== false ? "checked" : ""}></label>
-      <small class="muted">Being booked, swaps and changes to your gigs always notify you.</small>
-    </fieldset>
-    <button class="btn y" type="submit">Save</button>` : ""}
+    ${ok ? `<button type="button" class="btn sea teambtn" data-team>${teamFaces()}<span>Check out the team</span></button>` : ""}
+    ${sec("details", "Your details", `
+      <label>Full name<input name="full_name" value="${esc(S.me.full_name)}" required></label>
+      <label>Mobile<input name="phone" type="tel" value="${esc(S.me.phone)}"></label>
+      <label>How do you get to gigs?<select name="transport">${["", "I drive", "Public transport", "Either"].map((v) => `<option value="${v}" ${S.me.transport === v ? "selected" : ""}>${v || "Choose…"}</option>`).join("")}</select></label>
+      <label>About you <span class="muted" style="font-weight:400">(optional)</span><textarea name="bio" placeholder="Years shucking, favorite oysters, events you've worked…">${esc(S.me.bio || "")}</textarea></label>
+      <div class="muted" style="font-size:13px">Signed in as ${esc(S.me.email)}. Your teammates see your photo, name, how you get to gigs and your About you. Never your number, email or pay.</div>
+      <button class="btn y" type="submit">Save profile</button>`, fresh || !ok, "Photo, name, transport, about you")}
+    ${ok ? sec("history", "Gig history", hist.length ? hist.map((g) => `<div class="hrow"><div><b>${esc(g.client)}</b><small>${esc(day(g.gig_date))}${g.oysters ? ` · ${g.oysters.toLocaleString()} oysters` : ""}${g.rating ? ` · ${"★".repeat(g.rating)}` : ""}</small></div><div class="amt">${g.amount != null ? usd(g.amount) : "—"}<small class="${g.paid_at ? "ok" : ""}">${g.amount == null ? "Pay pending" : g.paid_at ? "Paid" : "Owed"}</small></div></div>`).join("") : `<div class="muted" style="font-size:14px">Your finished gigs will show up here.</div>`, false, `${hist.length} ${hist.length === 1 ? "gig" : "gigs"}`) : ""}
+    ${ok && credits.length ? sec("credits", "Referral commissions", credits.map((x) => `<div class="hrow"><div><b>${esc(x.note || "Referral")}</b><small>${new Date(x.created_at).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}</small></div><div class="amt">${usd(x.amount)}<small class="${x.paid_at ? "ok" : ""}">${x.paid_at ? "Paid" : "Owed"}</small></div></div>`).join(""), false, `${credits.length} ${credits.length === 1 ? "referral" : "referrals"}`) : ""}
+    ${ok ? sec("notify", "Notifications", `
+      <div class="muted" style="font-size:14px">This phone: <b style="color:var(--ink)">${S.pushOn ? "on" : "off"}</b></div>
+      ${S.pushOn ? "" : `<button type="button" class="btn sea" id="sPush">Turn on notifications</button>`}
+      <fieldset class="prefs"><legend>Notify me about</legend>
+        <label class="pref"><span><b>New gigs</b><small>When Rutvik posts a gig</small></span><input type="checkbox" name="notify_new_gigs" ${S.me.notify_new_gigs !== false ? "checked" : ""}></label>
+        <label class="pref"><span><b>Monday rundown</b><small>Your gigs for the week, Monday 8 AM</small></span><input type="checkbox" name="notify_weekly" ${S.me.notify_weekly !== false ? "checked" : ""}></label>
+        <label class="pref"><span><b>24 hours before</b><small>Confirmation the day before each gig</small></span><input type="checkbox" name="notify_day" ${S.me.notify_day !== false ? "checked" : ""}></label>
+        <small class="muted">Being booked, swaps and changes to your gigs always notify you.</small>
+      </fieldset>
+      <button class="btn y" type="submit">Save</button>`, false, S.pushOn ? "On for this phone" : "Off for this phone") : ""}
     ${S.me.role === "admin" ? `<a class="btn ghost" style="text-align:center;text-decoration:none" href="admin.html">Open the backend</a>` : ""}
     <button type="button" class="btn ghost" id="sOut">Sign out</button>
   </form>`;
@@ -423,3 +446,34 @@ function bindProfile(scope) {
   };
 }
 const rerender = () => (S.me.status === "pending" ? renderPending() : render());
+
+// ───────── The team (view only) ─────────
+const team = () => [...S.people].sort((a, b) => (a.role === "admin") - (b.role === "admin") || (a.full_name || "").localeCompare(b.full_name || ""));
+function teamFaces() {
+  const t = team().filter((p) => p.id !== S.me.id).slice(0, 3);
+  return t.length ? `<span class="faces">${t.map((p) => avatar(p, 28)).join("")}</span>` : "";
+}
+async function openTeam() {
+  S.tab = "team"; S.mate = null; render(); scrollTo(0, 0);
+  const { data } = await sb.rpc("team_stats");
+  S.team = Object.fromEntries((data || []).map((x) => [x.user_id, x]));
+  if (S.tab === "team") render();
+}
+function teamGrid() {
+  const t = team();
+  return `<p class="muted" style="margin:0 4px">${t.length} on the crew. Tap anyone to see their profile.</p>
+    <div class="teamgrid">${t.map((p) => `<button class="tm" data-mate="${p.id}">${avatar(p, 84)}<b>${esc(p.full_name || "Crew member")}</b>${p.id === S.me.id ? "<small>You</small>" : p.role === "admin" ? "<small>Owner</small>" : ""}</button>`).join("")}</div>`;
+}
+function mateView(id) {
+  const p = S.people.find((x) => x.id === id); if (!p) return `<div class="empty">That profile isn't available.</div>`;
+  const st = S.team[id] || {};
+  const since = p.created_at ? new Date(p.created_at).toLocaleDateString([], { month: "long", year: "numeric" }) : "";
+  return `<article class="profile mateview">
+    <div class="mhead">${avatar(p, 128)}<h2>${esc(p.full_name || "Crew member")}</h2>
+      <div class="muted" style="font-size:13px">${p.role === "admin" ? "Owner · " : ""}${since ? `Shucking with us since ${esc(since)}` : ""}</div></div>
+    <div class="stats"><div><b>${st.gigs != null ? st.gigs : "—"}</b><span>Gigs worked</span></div><div><b>${st.oysters ? (+st.oysters).toLocaleString() : "—"}</b><span>Oysters shucked</span></div></div>
+    ${p.transport ? `<div class="kv"><small>Gets to gigs by</small><b>${esc(p.transport === "I drive" ? "Driving" : p.transport)}</b></div>` : ""}
+    <div class="kv"><small>About</small>${p.bio ? `<p style="margin:0;white-space:pre-line">${esc(p.bio)}</p>` : `<p class="muted" style="margin:0">${esc((p.full_name || "They").split(" ")[0])} hasn't written anything yet.</p>`}</div>
+    ${p.id === S.me.id ? `<button class="btn ghost" data-tab="profile">Edit your profile</button>` : ""}
+  </article>`;
+}

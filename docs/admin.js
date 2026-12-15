@@ -1,5 +1,5 @@
 // Admin dashboard: post/edit gigs, assign crew, approve swaps and sign-ups.
-const A = { session: null, me: null, rates: {}, pay: [], credits: [], reports: [], gigs: [], avail: [], assigns: [], swaps: [], people: [], view: "upcoming", editing: null, openGig: null, pastQ: "", notes: {}, pushOn: false };
+const A = { session: null, me: null, rates: {}, pay: [], credits: [], reports: [], gigs: [], avail: [], assigns: [], swaps: [], people: [], view: "upcoming", editing: null, fold: {}, openGig: null, pastQ: "", notes: {}, pushOn: false };
 const root = $("#root");
 let channel;
 const blank = { client: "", venue: "", gig_date: "", setup_time: "", service_start: "", service_end: "", oysters: "", shuckers_needed: 1, pay: "", onsite_contact: "", details: "" };
@@ -71,7 +71,7 @@ function renderLogin(msg) {
 function render() {
   const today = todayISO();
   const pending = A.people.filter((p) => p.status === "pending");
-  const crew = A.people.filter((p) => p.status !== "pending" && p.id !== A.me.id);
+  const crew = A.people.filter((p) => p.status !== "pending" && p.status !== "removed" && p.id !== A.me.id);
   const list = A.gigs.filter((g) => (A.view === "upcoming" ? g.gig_date >= today && g.status === "open" : A.view === "past" ? g.gig_date < today : g.status === "cancelled"));
   if (A.view === "past") list.reverse();
   const openSpots = A.gigs.filter((g) => g.gig_date >= today && g.status === "open").reduce((n, g) => n + Math.max(0, g.shuckers_needed - crewOn(g.id).length), 0);
@@ -83,8 +83,9 @@ function render() {
     <div class="side">
       ${A.swaps.length ? `<section class="box alert"><h2>Swap requests</h2>${A.swaps.map(swapRow).join("")}</section>` : ""}
       ${pending.length ? `<section class="box alert"><h2>New sign-ups</h2>${pending.map((p) => `<div class="person"><div><b>${esc(p.full_name || p.email)}</b><div class="muted" style="font-size:13px">${esc(p.phone)} · ${esc(p.email)}</div></div><div class="row"><button class="btn sm" data-approve="${p.id}">Approve</button><button class="btn ghost sm" data-reject="${p.id}">Decline</button></div></div>`).join("")}</section>` : ""}
-      <form class="box" id="gf" novalidate>
-        <div class="row between"><h2>${A.editing ? "Edit gig" : "Post a new gig"}</h2>${A.editing ? `<button type="button" class="btn ghost sm" id="cancelEdit">Stop editing</button>` : ""}</div>
+      <details class="box fold" data-fold="gig" ${A.fold.gig || A.editing ? "open" : ""}><summary><span><h2>${A.editing ? "Edit gig" : "Add a gig"}</h2><small class="muted">${A.editing ? esc(f.client) : "Post a new gig and notify the crew"}</small></span><span class="chev" aria-hidden="true"></span></summary>
+      <form id="gf" class="fbody" novalidate>
+        ${A.editing ? `<button type="button" class="btn ghost sm" style="align-self:flex-start" id="cancelEdit">Stop editing</button>` : ""}
         <div class="grid">
           <label class="span">Client name<input name="client" value="${esc(f.client)}" required></label>
           <label class="span">Venue address<input name="venue" value="${esc(f.venue)}" required></label>
@@ -99,10 +100,10 @@ function render() {
         </div>
         <div class="err" id="ge"></div>
         <div class="row"><button class="btn y">${A.editing ? "Save changes" : "Post + notify crew"}</button>${A.editing ? `<span class="muted" style="font-size:13px">Booked crew are told if the time or venue changes.</span>` : `<span class="muted" style="font-size:13px">Every approved crew member gets a notification.</span>`}</div>
-      </form>
-      <section class="box"><h2>Crew (${crew.filter((p) => p.status === "approved").length})</h2>
-        ${crew.length ? crew.map((p) => `<div class="person"><div style="display:flex;gap:10px;align-items:center">${p.avatar_url ? `<img src="${esc(p.avatar_url)}" alt="" style="width:36px;height:36px;border-radius:50%;object-fit:cover">` : ""}<div><b>${esc(p.full_name || p.email)}</b>${p.status === "inactive" ? ' <span class="muted">(paused)</span>' : ""}<div class="muted" style="font-size:13px">${esc(p.phone)} · ${esc(p.email)}${p.transport ? ` · ${esc(p.transport)}` : ""}</div>${p.bio ? `<div class="muted" style="font-size:12px;max-width:260px">${esc(p.bio)}</div>` : ""}</div></div><div class="row"><label class="rate" title="Default pay per gig (only you see this)">$<input type="number" min="0" step="1" inputmode="decimal" placeholder="Rate" value="${A.rates[p.id] ?? ""}" data-rate="${p.id}" aria-label="Default pay per gig for ${esc(p.full_name || p.email)}"><span>/gig</span></label>${p.status === "approved" ? `<button class="btn ghost sm" data-pause="${p.id}">Pause</button>` : `<button class="btn sm" data-approve="${p.id}">Reactivate</button>`}</div></div>`).join("") : `<p class="muted">No crew yet. Send them the app link to sign up.</p>`}
-      </section>
+      </form></details>
+      <details class="box fold" data-fold="crew" ${A.fold.crew ? "open" : ""}><summary><span><h2>Crew (${crew.filter((p) => p.status === "approved").length})</h2><small class="muted">Rates, contact info, pause or remove</small></span><span class="chev" aria-hidden="true"></span></summary><div class="fbody">
+        ${crew.length ? crew.map((p) => `<div class="person"><div style="display:flex;gap:10px;align-items:center">${p.avatar_url ? `<img src="${esc(p.avatar_url)}" alt="" style="width:36px;height:36px;border-radius:50%;object-fit:cover">` : ""}<div><b>${esc(p.full_name || p.email)}</b>${p.status === "inactive" ? ' <span class="muted">(paused)</span>' : ""}<div class="muted" style="font-size:13px">${esc(p.phone)} · ${esc(p.email)}${p.transport ? ` · ${esc(p.transport)}` : ""}</div>${p.bio ? `<div class="muted" style="font-size:12px;max-width:260px">${esc(p.bio)}</div>` : ""}</div></div><div class="row"><label class="rate" title="Default pay per gig (only you see this)">$<input type="number" min="0" step="1" inputmode="decimal" placeholder="Rate" value="${A.rates[p.id] ?? ""}" data-rate="${p.id}" aria-label="Default pay per gig for ${esc(p.full_name || p.email)}"><span>/gig</span></label>${p.status === "approved" ? `<button class="btn ghost sm" data-pause="${p.id}">Pause</button>` : `<button class="btn sm" data-approve="${p.id}">Reactivate</button>`}<button class="btn ghost sm danger" data-remove="${p.id}" data-name="${esc(p.full_name || p.email)}">Remove</button></div></div>`).join("") : `<p class="muted">No crew yet. Send them the app link to sign up.</p>`}
+      </div></details>
     </div>
     <div class="main">
       <div class="row between"><div class="tabs2">${[["upcoming", "Upcoming"], ["past", "Past"], ["cancelled", "Cancelled"], ["pay", "Pay"]].map(([k, l]) => `<button aria-pressed="${A.view === k}" data-view="${k}">${l}</button>`).join("")}</div><b>${openSpots} open ${openSpots === 1 ? "spot" : "spots"} to fill</b></div>
@@ -257,7 +258,8 @@ function bind() {
   const gf = $("#gf");
   gf.oninput = () => { if (!A.editing) { draft = Object.fromEntries(new FormData(gf)); try { localStorage.setItem("crew_admin_draft", JSON.stringify(draft)); } catch {} } };
   gf.onsubmit = saveGig;
-  const ce = $("#cancelEdit"); if (ce) ce.onclick = () => { A.editing = null; render(); };
+  const ce = $("#cancelEdit"); if (ce) ce.onclick = () => { A.editing = null; A.fold.gig = false; render(); };
+  root.querySelectorAll("details[data-fold]").forEach((d) => d.addEventListener("toggle", () => { A.fold[d.dataset.fold] = d.open; }));
   root.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => { A.editing = +b.dataset.edit; render(); $("#gf").scrollIntoView({ behavior: "smooth" }); }));
   root.querySelectorAll("[data-cancelgig]").forEach((b) => (b.onclick = () => confirmBtn(b, "Tap again to cancel gig", () => sb.from("gigs").update({ status: "cancelled" }).eq("id", +b.dataset.cancelgig))));
   root.querySelectorAll("[data-reopen]").forEach((b) => (b.onclick = () => act(sb.from("gigs").update({ status: "open" }).eq("id", +b.dataset.reopen))));
@@ -279,6 +281,15 @@ function bind() {
   root.querySelectorAll("[data-swapok]").forEach((b) => (b.onclick = () => act(sb.rpc("decide_swap", { p_id: +b.dataset.swapok, p_approve: true }), "Swap approved")));
   root.querySelectorAll("[data-swapno]").forEach((b) => (b.onclick = () => act(sb.rpc("decide_swap", { p_id: +b.dataset.swapno, p_approve: false }), "Swap declined")));
   root.querySelectorAll("[data-approve]").forEach((b) => (b.onclick = () => act(sb.from("profiles").update({ status: "approved" }).eq("id", b.dataset.approve), "Approved")));
+  // Remove takes two taps so nobody gets removed by accident.
+  root.querySelectorAll("[data-remove]").forEach((b) => (b.onclick = async () => {
+    if (!b.classList.contains("sure")) { b.classList.add("sure"); b.textContent = "Tap again to remove"; setTimeout(() => { if (b.isConnected) { b.classList.remove("sure"); b.textContent = "Remove"; } }, 4000); return; }
+    b.disabled = true;
+    const { data, error } = await sb.rpc("remove_crew", { p_user: b.dataset.remove });
+    if (error) { b.disabled = false; return toast("Couldn't remove", error.message); }
+    toast(`${b.dataset.name} removed`, data ? `${data} upcoming ${data === 1 ? "spot is" : "spots are"} open again. Past gigs and pay are kept.` : "Past gigs and pay are kept.");
+    reload();
+  }));
   root.querySelectorAll("[data-reject],[data-pause]").forEach((b) => (b.onclick = () => act(sb.from("profiles").update({ status: "inactive" }).eq("id", b.dataset.reject || b.dataset.pause))));
 }
 
@@ -306,5 +317,5 @@ async function saveGig(e) {
   if (error) return (err.textContent = error.message);
   toast(A.editing ? "Gig updated" : "Gig posted", A.editing ? "" : "The crew has been notified.");
   if (!A.editing) { draft = { ...blank }; try { localStorage.removeItem("crew_admin_draft"); } catch {} }
-  A.editing = null; reload();
+  A.editing = null; A.fold.gig = false; reload();
 }

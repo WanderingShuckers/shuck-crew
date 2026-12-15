@@ -14,6 +14,8 @@ create table if not exists public.profiles (
   status text not null default 'pending' check (status in ('pending','approved','inactive')),
   created_at timestamptz not null default now()
 );
+alter table public.profiles drop constraint if exists profiles_status_check;
+alter table public.profiles add constraint profiles_status_check check (status in ('pending','approved','inactive','removed'));
 -- Each shucker's notification choices (set in the app's profile screen).
 alter table public.profiles add column if not exists notify_new_gigs boolean not null default true;
 alter table public.profiles add column if not exists notify_weekly boolean not null default true;
@@ -502,6 +504,40 @@ language sql stable security definer set search_path = public as $$
   order by g.gig_date desc;
 $$;
 
+-- Admin: take someone off the crew. Keeps their past gigs and pay records,
+-- frees their spots on upcoming gigs, and stops their alerts. They can't use the app afterwards.
+create or replace function public.remove_crew(p_user uuid) returns int
+language plpgsql security definer set search_path = public as $$
+declare freed int;
+begin
+  if not is_admin() then raise exception 'Only an admin can remove crew'; end if;
+  if p_user = auth.uid() then raise exception 'You can''t remove yourself'; end if;
+  perform set_config('crew.swapping', 'on', true);
+  delete from assignments a using gigs g
+   where a.gig_id = g.id and a.user_id = p_user and g.gig_date >= (now() at time zone 'America/New_York')::date;
+  get diagnostics freed = row_count;
+  perform set_config('crew.swapping', 'off', true);
+  delete from availability v using gigs g where v.gig_id = g.id and v.user_id = p_user and g.gig_date >= (now() at time zone 'America/New_York')::date;
+  update swap_requests set status = 'cancelled' where status = 'pending' and (from_user = p_user or to_user = p_user);
+  delete from push_subscriptions where user_id = p_user;
+  update profiles set status = 'removed' where id = p_user;
+  return freed;
+end $$;
+revoke all on function public.remove_crew(uuid) from public, anon;
+
+-- Team page: how many gigs each person has worked and oysters they reported. No pay, no gig names.
+create or replace function public.team_stats()
+returns table (user_id uuid, gigs int, oysters int)
+language sql stable security definer set search_path = public as $$
+  select a.user_id, count(*)::int, coalesce(sum(gr.oysters), 0)::int
+  from assignments a
+  join gigs g on g.id = a.gig_id and g.status = 'open' and g.gig_date <= (now() at time zone 'America/New_York')::date
+  left join gig_reports gr on gr.gig_id = a.gig_id and gr.user_id = a.user_id
+  where is_crew()
+  group by a.user_id;
+$$;
+revoke all on function public.team_stats() from public, anon;
+
 -- Profile photos: public bucket, each person can only write inside their own folder.
 do $$ begin
   if exists (select 1 from pg_namespace where nspname = 'storage') then
@@ -598,7 +634,7 @@ grant select, insert, update, delete on public.crew_rates, public.crew_pay, publ
 revoke all on public.crew_rates, public.crew_pay, public.crew_credits, public.gig_notes from anon;
 revoke all on public.app_settings, public.reminders_sent, public.weekly_digest_sent from anon, authenticated;
 grant execute on function public.my_history(), public.check_in(bigint), public.request_swap(bigint, uuid), public.cancel_swap(bigint), public.decide_swap(bigint, boolean),
-  public.is_admin(), public.is_crew(), public.is_on_gig(bigint), public.gig_fill() to authenticated;
+  public.is_admin(), public.is_crew(), public.is_on_gig(bigint), public.gig_fill(), public.team_stats(), public.remove_crew(uuid) to authenticated;
 
 -- Live updates in the app and dashboard.
 do $$ begin
