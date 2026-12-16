@@ -525,6 +525,74 @@ begin
 end $$;
 revoke all on function public.remove_crew(uuid) from public, anon;
 
+-- ───────── Google Calendar backup ─────────
+-- Whenever crew are assigned or removed, or a gig changes, send the gig's final state to the
+-- Google Apps Script in google-calendar/ (it keeps one invite per gig, with the booked crew as guests).
+-- Runs at the end of each change (deferred), so a swap sends one clean update. Pay is never sent.
+create or replace function public.cal_payload(p_gig bigint) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'id', g.id, 'client', g.client, 'venue', g.venue, 'gig_date', g.gig_date,
+    'setup_time', g.setup_time, 'service_start', g.service_start, 'service_end', g.service_end,
+    'oysters', g.oysters, 'details', g.details, 'onsite_contact', g.onsite_contact, 'status', g.status,
+    'emails', coalesce((select jsonb_agg(p.email order by p.full_name) from assignments a join profiles p on p.id = a.user_id
+                         where a.gig_id = g.id and p.email <> ''), '[]'::jsonb),
+    'names', coalesce((select jsonb_agg(p.full_name order by p.full_name) from assignments a join profiles p on p.id = a.user_id
+                        where a.gig_id = g.id), '[]'::jsonb))
+  from gigs g where g.id = p_gig;
+$$;
+
+create or replace function public.cal_send(p_gig bigint, p_delete boolean default false) returns void
+language plpgsql security definer set search_path = public as $$
+declare url text; secret text; body jsonb;
+begin
+  select value into url from app_settings where key = 'cal_url';
+  select value into secret from app_settings where key = 'cal_secret';
+  if url is null or secret is null then return; end if;
+  if p_delete then body := jsonb_build_object('secret', secret, 'action', 'delete', 'gig_id', p_gig);
+  else
+    body := jsonb_build_object('secret', secret, 'action', 'sync', 'gig', cal_payload(p_gig));
+    if body->'gig' is null or body->'gig' = 'null'::jsonb then return; end if;
+  end if;
+  perform net.http_post(url := url, headers := jsonb_build_object('Content-Type','application/json'), body := body);
+end $$;
+revoke all on function public.cal_payload(bigint), public.cal_send(bigint, boolean) from public, anon, authenticated;
+
+create or replace function public.cal_on_change() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if current_setting('crew.importing', true) = 'on' then return null; end if;
+  if tg_table_name = 'assignments' then
+    perform cal_send(coalesce(new.gig_id, old.gig_id));
+  elsif tg_op = 'DELETE' then
+    perform cal_send(old.id, true);
+  elsif (new.client, new.venue, new.gig_date, new.setup_time, new.service_start, new.service_end, new.oysters, new.details, new.onsite_contact, new.status)
+        is distinct from (old.client, old.venue, old.gig_date, old.setup_time, old.service_start, old.service_end, old.oysters, old.details, old.onsite_contact, old.status) then
+    perform cal_send(new.id);
+  end if;
+  return null;
+end $$;
+drop trigger if exists cal_assign on public.assignments;
+create constraint trigger cal_assign after insert or delete on public.assignments
+  deferrable initially deferred for each row execute function public.cal_on_change();
+drop trigger if exists cal_gig on public.gigs;
+create constraint trigger cal_gig after update or delete on public.gigs
+  deferrable initially deferred for each row execute function public.cal_on_change();
+
+-- Run once after setup (and any time you want to re-check): invites for every upcoming gig with crew.
+create or replace function public.cal_sync_all() returns int
+language plpgsql security definer set search_path = public as $$
+declare n int := 0; r record;
+begin
+  if auth.uid() is not null and not is_admin() then raise exception 'Admins only'; end if;
+  for r in select distinct g.id from gigs g join assignments a on a.gig_id = g.id
+           where g.status = 'open' and g.gig_date >= (now() at time zone 'America/New_York')::date loop
+    perform cal_send(r.id); n := n + 1;
+  end loop;
+  return n;
+end $$;
+revoke all on function public.cal_sync_all() from public, anon;
+
 -- Team page: how many gigs each person has worked and oysters they reported. No pay, no gig names.
 create or replace function public.team_stats()
 returns table (user_id uuid, gigs int, oysters int)
