@@ -549,6 +549,8 @@ begin
   select value into url from app_settings where key = 'cal_url';
   select value into secret from app_settings where key = 'cal_secret';
   if url is null or secret is null then return; end if;
+  -- Only gigs posted after the sync was switched on get invites (older gigs were already on everyone's calendar).
+  if exists (select 1 from app_settings st join gigs g on g.id = p_gig where st.key = 'cal_since' and g.created_at < st.value::timestamptz) then return; end if;
   if p_delete then body := jsonb_build_object('secret', secret, 'action', 'delete', 'gig_id', p_gig);
   else
     body := jsonb_build_object('secret', secret, 'action', 'sync', 'gig', cal_payload(p_gig));
@@ -586,7 +588,8 @@ declare n int := 0; r record;
 begin
   if auth.uid() is not null and not is_admin() then raise exception 'Admins only'; end if;
   for r in select distinct g.id from gigs g join assignments a on a.gig_id = g.id
-           where g.status = 'open' and g.gig_date >= (now() at time zone 'America/New_York')::date loop
+           where g.status = 'open' and g.gig_date >= (now() at time zone 'America/New_York')::date
+             and g.created_at >= coalesce((select value::timestamptz from app_settings where key = 'cal_since'), '-infinity') loop
     perform cal_send(r.id); n := n + 1;
   end loop;
   return n;
