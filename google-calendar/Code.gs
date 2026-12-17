@@ -26,7 +26,8 @@ function setup() {
     secret = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
     props.setProperty('SECRET', secret);
   }
-  const url = ScriptApp.getService().getUrl();
+  // Use the deployed Web app link (ends in /exec), not the /dev test link that only works for you.
+  const url = (ScriptApp.getService().getUrl() || '').replace(/\/dev$/, '/exec');
   if (!url) throw new Error('Deploy the script as a Web app first (Deploy → New deployment → Web app), then run setup again.');
   const sql = "insert into public.app_settings (key, value) values ('cal_url', '" + url + "'), ('cal_secret', '" + secret + "') " +
               "on conflict (key) do update set value = excluded.value; select public.cal_sync_all() as gigs_synced;";
